@@ -23,6 +23,8 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
     public var operation: String?
     /// The tool that made it ("Claude", "Codex", ...), when its folder says.
     public var manager: String?
+    /// What the agent session that worked in it was called, when its harness keeps titles on disk.
+    public var title: String?
 
     public var id: String { path }
 
@@ -31,7 +33,8 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
 
     public init(
         path: String, adminDir: String, repoPath: String, repoName: String, name: String, branch: String?,
-        detached: Bool, locked: Bool = false, hasSubmodules: Bool = false, operation: String? = nil, manager: String? = nil
+        detached: Bool, locked: Bool = false, hasSubmodules: Bool = false, operation: String? = nil, manager: String? = nil,
+        title: String? = nil
     ) {
         self.path = path
         self.adminDir = adminDir
@@ -44,6 +47,7 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
         self.hasSubmodules = hasSubmodules
         self.operation = operation
         self.manager = manager
+        self.title = title
     }
 }
 
@@ -174,11 +178,14 @@ public struct GitState: Codable, Sendable, Hashable {
     /// and ones a detached HEAD left behind when it moved on. A branch keeps its commits when
     /// its worktree goes.
     public var unsavedCommits: Int?
+    /// The first few changed paths, relative to the worktree, so a row can say what saving keeps.
+    public var changedFiles: [String]?
     public var checkedAt: Date
 
-    public init(changes: Int?, unsavedCommits: Int?, checkedAt: Date) {
+    public init(changes: Int?, unsavedCommits: Int?, changedFiles: [String]? = nil, checkedAt: Date) {
         self.changes = changes
         self.unsavedCommits = unsavedCommits
+        self.changedFiles = changedFiles
         self.checkedAt = checkedAt
     }
 
@@ -294,6 +301,13 @@ public enum Hold: Codable, Sendable, Hashable {
     /// It's on a disk that doesn't keep file IDs, so Corral couldn't find it again in the Trash.
     case untrackable
 
+    /// Uncommitted changes don't keep a worktree: they're saved to git, under refs/corral/saved,
+    /// right before it moves. Everything else does.
+    public var isSaveable: Bool {
+        if case .changes = self { return true }
+        return false
+    }
+
     /// A word or two for the panel's one-line rows: "4 changes", "Rebasing".
     public var label: String {
         switch self {
@@ -347,6 +361,31 @@ public enum Hold: Codable, Sendable, Hashable {
     }
 }
 
+/// Where a worktree's commit stands against its repository's default branch.
+public enum Landing: Codable, Sendable, Hashable {
+    /// Everything it has is in the default branch (`into`, like "main" or "origin/main"):
+    /// merged, rebased or squashed in, or it never had commits of its own.
+    case landed(into: String)
+    /// It has `commits` commits that `base` doesn't, and their changes aren't in it either.
+    case open(commits: Int, base: String)
+}
+
+/// How the Disk tab sorts idle worktrees.
+public enum Tier: Int, Codable, Sendable, Comparable, CaseIterable {
+    /// Its work is in the default branch and it's been quiet a day: Clean Up takes it.
+    case ready
+    /// Corral can move it, but its branch has work the default branch doesn't, it was edited
+    /// in the last day, or Corral can't tell where its branch stands.
+    case review
+    /// Something keeps it where it is.
+    case keep
+
+    /// How long a worktree goes unedited before it counts as done.
+    public static let quiet: TimeInterval = 86_400
+
+    public static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
+}
+
 /// A linked worktree with nothing running in it, what moving it to the Trash would free, and
 /// whether Corral will.
 public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
@@ -354,20 +393,35 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
     /// Nil until it's been measured.
     public var usage: DiskUsage?
     public var git: GitState?
-    /// Why it stays where it is. Empty when moving it to the Trash loses nothing.
+    /// Where its commit stands against the default branch. Nil until git has been asked, or
+    /// when there's no default branch to compare with.
+    public var landing: Landing?
+    /// Why it stays where it is. Empty when moving it to the Trash loses nothing; only
+    /// saveable holds (uncommitted changes) when it loses nothing once they're saved.
     public var holds: [Hold]
 
     public var id: String { worktree.path }
 
-    public init(worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, holds: [Hold] = []) {
+    public init(worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, landing: Landing? = nil, holds: [Hold] = []) {
         self.worktree = worktree
         self.usage = usage
         self.git = git
+        self.landing = landing
         self.holds = holds
     }
 
-    /// Measured, checked with git, and nothing holds it.
-    public var canTrash: Bool { holds.isEmpty && usage != nil && git?.answered == true }
+    /// Measured, checked with git, and nothing holds it that saving its changes doesn't settle.
+    public var canTrash: Bool { holds.allSatisfy(\.isSaveable) && usage != nil && git?.answered == true }
+
+    /// Uncommitted changes that moving it to the Trash saves to git first; 0 when there are none.
+    public var saves: Int { git?.changes ?? 0 }
+
+    public func tier(now: Date = Date()) -> Tier {
+        guard canTrash else { return .keep }
+        guard case .landed = landing else { return .review }
+        if let edited = usage?.lastEdited, now.timeIntervalSince(edited) < Tier.quiet { return .review }
+        return .ready
+    }
 }
 
 /// The idle worktrees the panel lists, biggest first.
@@ -396,8 +450,11 @@ public struct DiskReport: Codable, Sendable, Hashable {
 
     public static func freeable(_ items: [IdleWorktree]) -> UInt64 { items.reduce(0) { $0 + ($1.usage?.freeable ?? 0) } }
 
-    /// The ones Corral will move to the Trash, which "Move to Trash…" takes.
+    /// The ones Corral will move to the Trash, saving their changes first.
     public var safe: [IdleWorktree] { worktrees.filter(\.canTrash) }
+
+    /// The ones Clean Up takes.
+    public func ready(now: Date = Date()) -> [IdleWorktree] { worktrees.filter { $0.tier(now: now) == .ready } }
 }
 
 public enum IdleWorktrees {
@@ -419,13 +476,14 @@ public enum IdleWorktrees {
     /// The worktrees nothing in the snapshot runs in, with what holds each one.
     public static func report(
         _ worktrees: [LinkedWorktree], measured: [String: WorktreeStore.Measured], running: Set<String>,
-        processes: [ProcessRecord], hibernated: [HibernationRecord], progress: DiskReport.Progress? = nil
+        processes: [ProcessRecord], hibernated: [HibernationRecord], landings: [String: Landing] = [:],
+        progress: DiskReport.Progress? = nil
     ) -> DiskReport {
         let processes = foreign(processes)
         let items = worktrees.filter { !running.contains($0.path) }.map { worktree in
             let entry = measured[worktree.path]
             return IdleWorktree(
-                worktree: worktree, usage: entry?.usage, git: entry?.git,
+                worktree: worktree, usage: entry?.usage, git: entry?.git, landing: landings[worktree.path],
                 holds: holds(worktree, usage: entry?.usage, git: entry?.git, processes: processes, hibernated: hibernated)
             )
         }

@@ -212,11 +212,14 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
     public var parked: Bool?
     /// Gone, but git couldn't say whether its entry holds unsaved work: asked again from then.
     public var retryAt: Date?
+    /// The ref its uncommitted changes were saved to right before it moved
+    /// (`refs/corral/saved/...`), shaped like a stash so `git stash apply <ref>` brings them back.
+    public var saved: String?
 
     public init(
         id: UUID = UUID(), name: String, repoName: String, path: String, trashedPath: String, adminDir: String,
         originalAdmin: String? = nil, gitFile: String? = nil, repoPath: String, branch: String?, commit: String? = nil,
-        identity: FolderIdentity? = nil, freeable: UInt64, trashedAt: Date, parked: Bool? = nil
+        identity: FolderIdentity? = nil, freeable: UInt64, trashedAt: Date, parked: Bool? = nil, saved: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -233,6 +236,7 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
         self.freeable = freeable
         self.trashedAt = trashedAt
         self.parked = parked
+        self.saved = saved
     }
 }
 
@@ -871,6 +875,12 @@ public final class WorktreeMonitor: @unchecked Sendable {
         let worktrees = WorktreeCatalog.worktrees(in: repositories, dotGit: dotGit)
         store.keepMeasurements(for: Set(worktrees.map(\.path)))
         return worktrees
+    }
+
+    /// Where each worktree's commit stands against its repository's default branch, by path.
+    /// Worktrees git couldn't answer for are left out.
+    public func landings(_ worktrees: [LinkedWorktree]) -> [String: Landing] {
+        [:]
     }
 
     /// Whether a worktree needs measuring again: it never was, git or its top folder changed

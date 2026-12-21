@@ -287,8 +287,9 @@ struct IdleReportTests {
         )
     }
 
-    /// Anything with work in it stays: uncommitted changes, commits on no branch, a shell in
-    /// it, a hibernated session, a lock, another checkout inside, or git not answering.
+    /// Anything with work in it stays: commits on no branch, a shell in it, a hibernated session,
+    /// a lock, another checkout inside, or git not answering. Uncommitted changes don't: they're
+    /// saved to git before the worktree moves.
     @Test func keepsAnythingWithWorkInIt() {
         let names = ["clean", "changed", "detached", "busy", "sleeping", "locked", "submodules", "rebasing", "nested", "running", "fresh", "unanswered", "unmeasured"]
         let measured: [String: WorktreeStore.Measured] = [
@@ -326,7 +327,8 @@ struct IdleReportTests {
         #expect(holds["nested"] == [.nested("/w/nested/scratch/other")])
         #expect(holds["unanswered"] == [.unchecked])
         #expect(holds["unmeasured"] == [])
-        #expect(report.safe.map(\.worktree.name) == ["clean", "fresh"])
+        #expect(report.safe.map(\.worktree.name) == ["clean", "changed", "fresh"])
+        #expect(report.worktrees.first { $0.worktree.name == "changed" }?.saves == 3)
         // Everything idle and measured counts toward the total, held or not.
         #expect(report.freeable == 5020 << 20)
     }
