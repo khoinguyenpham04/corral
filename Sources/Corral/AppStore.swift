@@ -485,10 +485,10 @@ final class AppStore {
                 TrashedWorktree(
                     name: $0.worktree.name, repoName: $0.worktree.repoName, path: $0.worktree.path, trashedPath: $0.worktree.path,
                     adminDir: $0.worktree.adminDir, repoPath: $0.worktree.repoPath, branch: $0.worktree.branch,
-                    freeable: $0.usage?.freeable ?? 0, trashedAt: Date()
+                    freeable: $0.usage?.freeable ?? 0, trashedAt: Date(), saved: $0.saves > 0 ? "refs/corral/saved/demo" : nil
                 )
             }
-            show(trashToast(WorktreeTrash.Result(trashed: trashed), asked: targets.count), seconds: 12)
+            show(trashToast(WorktreeTrash.Result(trashed: trashed), asked: targets), seconds: 12)
             return
         }
         let ids = Set(targets.map(\.id))
@@ -506,7 +506,7 @@ final class AppStore {
             model.trashing.subtract(ids)
             activity.append(result.trashed.map { ActivityEntry(.trashed, $0, source: .panel) })
             reloadActivity()
-            let toast = trashToast(result, asked: targets.count)
+            let toast = trashToast(result, asked: targets)
             // Missed if the panel closed while it was moving: shown when it opens again.
             lastTrash = panelVisible || toast.action == nil ? nil : (toast, Date())
             // Longer than most toasts, so there's time to Undo.
@@ -515,21 +515,33 @@ final class AppStore {
         }
     }
 
-    /// "Moved 6 worktrees to the Trash", with what emptying it frees, and Undo.
-    private func trashToast(_ result: WorktreeTrash.Result, asked: Int) -> Toast {
+    /// "Moved 6 worktrees to the Trash", with the changes saved to git on the way or what
+    /// emptying it frees, and Undo. `asked` is what the panel sent, for the changes each held.
+    private func trashToast(_ result: WorktreeTrash.Result, asked: [IdleWorktree]) -> Toast {
         let trashed = result.trashed
         let kept = result.kept
         guard !trashed.isEmpty else {
             let name = kept.count == 1 ? kept[0].worktree.worktree.name : "\(kept.count) worktrees"
             return Toast(message: "Left \(name) where \(kept.count == 1 ? "it is" : "they are")", detail: kept.first?.reason)
         }
-        let what = trashed.count == 1 ? trashed[0].name : kept.isEmpty ? "\(trashed.count) worktrees" : "\(trashed.count) of \(asked) worktrees"
+        let what = trashed.count == 1 ? trashed[0].name : kept.isEmpty ? "\(trashed.count) worktrees" : "\(trashed.count) of \(asked.count) worktrees"
         let freed = Format.bytes(trashed.reduce(0) { $0 + $1.freeable })
+        let saved = Self.savedChanges(trashed, asked: asked)
         let stays = trashed.count > 1 ? "branches stay" : trashed[0].branch == nil ? "its commits stay" : "its branch stays"
-        let detail = kept.isEmpty
-            ? "Empty the Trash to free \(freed) · \(stays)"
-            : "Kept \(Format.names(kept.map(\.worktree.worktree.name), limit: 1)): \(kept[0].reason)"
+        // One line of detail: what was saved matters more than what emptying the Trash frees.
+        let detail = !kept.isEmpty
+            ? "Kept \(Format.names(kept.map(\.worktree.worktree.name), limit: 1)): \(kept[0].reason)"
+            : saved > 0
+            ? "Saved \(saved == 1 ? "1 change" : "\(saved) changes") to git · \(stays)"
+            : "Empty the Trash to free \(freed) · \(stays)"
         return Toast(message: "Moved \(what) to the Trash", detail: detail, action: .putBack(trashed.map(\.id)), actionTitle: "Undo")
+    }
+
+    /// Uncommitted changes saved to git on the way to the Trash: those of each moved worktree
+    /// that has a saved ref, as the panel counted them.
+    static func savedChanges(_ trashed: [TrashedWorktree], asked: [IdleWorktree]) -> Int {
+        let saves = Dictionary(asked.map { ($0.worktree.path, $0.saves) }, uniquingKeysWith: { first, _ in first })
+        return trashed.filter { $0.saved != nil }.reduce(0) { $0 + (saves[$1.path] ?? 0) }
     }
 
     /// Asks first, saying what goes, what it frees and what stays, then moves them.
@@ -539,10 +551,17 @@ final class AppStore {
         guard !targets.isEmpty else { return }
         let all = model.disk?.worktrees ?? []
         let ids = Set(targets.map(\.id))
-        let held = all.filter { !ids.contains($0.id) && !$0.holds.isEmpty }.count
+        let held = all.filter { !ids.contains($0.id) && !$0.canTrash }.count
         let freed = Format.bytes(targets.reduce(0) { $0 + ($1.usage?.freeable ?? 0) })
+        let saves = targets.reduce(0) { $0 + $1.saves }
+        let unsaved = saves == 0
+            ? "Nothing in \(targets.count == 1 ? "it" : "them") is uncommitted"
+            : (saves == 1
+                ? targets.count == 1 ? "Its uncommitted change is" : "1 uncommitted change is"
+                : targets.count == 1 ? "Its \(saves) uncommitted changes are" : "Their \(saves) uncommitted changes are")
+            + " saved to git first (git stash apply brings them back)"
         var lines = [
-            "Frees \(freed) once you empty the Trash. Nothing in \(targets.count == 1 ? "it" : "them") is uncommitted, and no commit or branch is deleted. Files git ignores, like .env, go along, as they would from Finder.",
+            "Frees \(freed) once you empty the Trash. \(unsaved), and no commit or branch is deleted. Files git ignores, like .env, go along, as they would from Finder.",
             "Corral checks each one again right before moving it. Undo, or Put Back in Finder, brings \(targets.count == 1 ? "it" : "them") back where \(targets.count == 1 ? "it was" : "they were").",
         ]
         if held > 0 { lines.append("\(held == 1 ? "1 other stays" : "\(held) others stay") where \(held == 1 ? "it is" : "they are"): \(held == 1 ? "it holds" : "they hold") work or \(held == 1 ? "is" : "are") in use.") }
