@@ -147,7 +147,8 @@ struct Output {
         line(dim(fit(date, 15)) + verb + fit(entry.title, max(20, width - 76)) + dim(fit(entry.checkout ?? "", 22)) + right(memory, 8) + "  " + dim(entry.source.label))
     }
 
-    /// Idle worktrees, biggest first, by what moving each to the Trash frees.
+    /// Idle worktrees in their tiers, ready first, each biggest first by what moving it to the
+    /// Trash frees.
     func disk(_ report: DiskReport) {
         let items = report.worktrees
         guard !items.isEmpty else {
@@ -156,30 +157,60 @@ struct Output {
         }
         let now = Date()
         line(bold("Idle worktrees") + dim(" · \(items.count) with nothing running in them · removing them all would free ") + Format.bytes(report.freeable))
-        line("")
-        let nameWidth = max(24, width - 60)
-        for item in items {
-            var context = [item.worktree.repoName]
-            if let manager = item.worktree.manager { context.append(manager) }
-            let hold = item.holds.first
-            if let hold {
-                context.append(hold.caption)
-            } else if let edited = item.usage?.lastEdited {
-                context.append("edited " + Format.ago(now.timeIntervalSince(edited)))
+        // Names get the room they need and the reason gets the rest.
+        let longest = items.map(\.worktree.name.count).max() ?? 0
+        let nameWidth = min(max(24, width - 60), max(16, longest + 2))
+        let cellWidth = max(38, width - nameWidth - 22)
+        let tiers = Dictionary(grouping: items) { $0.tier(now: now) }
+        for tier in Tier.allCases {
+            guard let rows = tiers[tier] else { continue }
+            let (title, about) = switch tier {
+            case .ready: ("Ready", "merged, and untouched for a day")
+            case .review: ("Review", "not merged, edited in the last day, or Corral can't tell")
+            case .keep: ("Keeping", "something holds these where they are")
             }
-            let cell = fit(context.joined(separator: " · "), 38)
-            let size = item.usage.map { Format.bytes($0.freeable) } ?? "—"
-            // Not when pnpm's or bun's packages were left out of what it takes on disk.
-            let shared = item.usage.map { $0.shared >= 100 << 20 && $0.sampled != true ? dim("  of " + Format.bytes($0.allocated)) : "" } ?? ""
-            line(fit(item.worktree.name, nameWidth) + (hold == nil ? dim(cell) : moon(cell)) + right(size, 9) + shared)
+            line("")
+            line(bold(title) + dim(" · \(rows.count) · \(Format.bytes(DiskReport.freeable(rows))) · \(about)"))
+            for item in rows { diskLine(item, tier: tier, nameWidth: nameWidth, cellWidth: cellWidth, now: now) }
         }
         line("")
-        let safe = report.safe
-        if !safe.isEmpty {
-            let freed = Format.bytes(safe.reduce(0) { $0 + ($1.usage?.freeable ?? 0) })
-            line("\(safe.count) can go to the Trash and free \(freed)" + dim(": the Disk tab in Corral's panel."))
+        let ready = tiers[.ready] ?? []
+        if !ready.isEmpty {
+            let freed = Format.bytes(DiskReport.freeable(ready))
+            line("\(ready.count) \(ready.count == 1 ? "is" : "are") ready to go to the Trash and free \(freed)" + dim(": Clean Up in the Disk tab of Corral's panel."))
+        } else if let review = tiers[.review] {
+            line("None are ready yet. \(review.count) can go to the Trash once you've looked" + dim(": the Disk tab in Corral's panel."))
+        }
+        if items.contains(where: { $0.tier(now: now) != .keep && $0.saves > 0 }) {
+            line(dim("Changes that aren't committed are saved to git before a worktree moves."))
         }
         line(dim("Sizes are what moving to the Trash frees. Files shared with other copies, like pnpm's store, stay, so they don't count."))
+    }
+
+    /// One worktree: its name, its repo, why it's in its tier, and what moving it frees.
+    func diskLine(_ item: IdleWorktree, tier: Tier, nameWidth: Int, cellWidth: Int, now: Date) {
+        var context = [item.worktree.repoName]
+        let edited = item.usage?.lastEdited.map { "edited " + Format.ago(now.timeIntervalSince($0)) }
+        let hold = item.holds.first { !$0.isSaveable } ?? item.holds.first
+        switch (tier, item.landing) {
+        case (.keep, _):
+            context.append(hold?.caption ?? (item.usage == nil ? "Not measured yet" : Hold.unchecked.caption))
+        case let (_, .landed(into: base)?):
+            // The remote's copy of main is still main to whoever reads this.
+            context.append("merged into " + (base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base))
+            if tier == .review, let edited { context.append(edited) }
+        case let (_, .open(commits, base)?):
+            context.append(commits == 1 ? "1 commit not in \(base)" : "\(commits) commits not in \(base)")
+        case (_, nil):
+            if let edited { context.append(edited) }
+        }
+        if tier != .keep, let hold { context.append(hold.isSaveable ? hold.label : hold.caption) }
+        if let manager = item.worktree.manager { context.append(manager) }
+        let cell = fit(context.joined(separator: " · "), cellWidth)
+        let size = item.usage.map { Format.bytes($0.freeable) } ?? "—"
+        // Not when pnpm's or bun's packages were left out of what it takes on disk.
+        let shared = item.usage.map { $0.shared >= 100 << 20 && $0.sampled != true ? dim("  of " + Format.bytes($0.allocated)) : "" } ?? ""
+        line(fit(item.worktree.name, nameWidth) + (tier == .keep ? moon(cell) : dim(cell)) + right(size, 9) + shared)
     }
 
     func recordLine(_ record: HibernationRecord) {
