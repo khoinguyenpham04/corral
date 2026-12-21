@@ -888,15 +888,20 @@ public final class WorktreeMonitor: @unchecked Sendable {
     }
 
     /// Whether a worktree needs measuring again: it never was, git or its top folder changed
-    /// since, something ran in it since, git didn't answer an hour ago, or it's been a day.
+    /// since, something ran in it since, git didn't answer an hour ago, or it's been a week.
+    /// The app also measures a worktree again soon after its files change; the week is for
+    /// changes it didn't hear about.
     public func isStale(_ worktree: LinkedWorktree, entry: WorktreeStore.Measured?, lastRunning: Date? = nil, now: Date = Date()) -> Bool {
         guard let entry else { return true }
         if entry.signature != Self.signature(of: worktree) { return true }
         if let lastRunning, lastRunning > entry.measuredAt { return true }
         // Without git there's nothing to ask, so don't walk the folder again for it.
         if !entry.git.answered, Subprocess.git != nil, now.timeIntervalSince(entry.measuredAt) > 3600 { return true }
-        return now.timeIntervalSince(entry.measuredAt) > 86_400
+        return now.timeIntervalSince(entry.measuredAt) > Self.backstop
     }
+
+    /// How long a measurement is trusted when nothing says the worktree changed.
+    static let backstop: TimeInterval = 7 * 86_400
 
     /// Measures a worktree, asks git about it, and saves both.
     public func measure(_ worktree: LinkedWorktree, now: Date = Date(), isCancelled: () -> Bool = { false }) -> WorktreeStore.Measured? {

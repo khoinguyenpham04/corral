@@ -743,7 +743,13 @@ struct WorktreeMonitorTests {
         #expect(store.measured[worktree.path]?.signature == entry.signature)
         #expect(!monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(60)))
         #expect(monitor.isStale(worktree, entry: entry, lastRunning: now.addingTimeInterval(30), now: now.addingTimeInterval(60)))
-        #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(86_401)))
+        // Git didn't answer in the sandbox, so it's asked again after an hour.
+        #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(3601)) == (Subprocess.git != nil))
+        // Once git has answered, FSEvents catches changes in the app, so a measurement holds for a week.
+        var answered = entry
+        answered.git = GitState(changes: 0, unsavedCommits: 0, checkedAt: now)
+        #expect(!monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(86_401)))
+        #expect(monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(7 * 86_400 + 1)))
         try sandbox.file("meadow/.claude/worktrees/iframe-block/README.md", "new at the top")
         #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(60)))
         // Remembered: found again with nothing running in the repo.
