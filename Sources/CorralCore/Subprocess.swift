@@ -34,19 +34,25 @@ enum Subprocess {
     }
 
     /// Runs a command without letting git or a credential manager ask anything, and gives up
-    /// after `timeout`. Returns standard output when it exits cleanly.
-    static func run(_ path: String, _ arguments: [String], input: String? = nil, timeout: TimeInterval) -> String? {
-        guard let (status, output) = runStatus(path, arguments, input: input, timeout: timeout), status == 0 else { return nil }
+    /// after `timeout`. Returns standard output when it exits cleanly. `environment` is added on
+    /// top, and is the only way a repository variable like GIT_INDEX_FILE gets through.
+    static func run(
+        _ path: String, _ arguments: [String], input: String? = nil, environment: [String: String] = [:], timeout: TimeInterval
+    ) -> String? {
+        guard let (status, output) = runStatus(path, arguments, input: input, environment: environment, timeout: timeout), status == 0 else { return nil }
         return output
     }
 
     /// Like `run`, with the exit status, for commands whose status is the answer
     /// (`git symbolic-ref -q` exits 1 for a detached HEAD). Nil when it couldn't run or timed out.
-    static func runStatus(_ path: String, _ arguments: [String], input: String? = nil, timeout: TimeInterval) -> (status: Int32, output: String)? {
+    static func runStatus(
+        _ path: String, _ arguments: [String], input: String? = nil, environment extra: [String: String] = [:], timeout: TimeInterval
+    ) -> (status: Int32, output: String)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment.filter { !repositoryVariables.contains($0.key) }
+        environment.merge(extra) { $1 }
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["GIT_ASKPASS"] = "/usr/bin/false"
         environment["SSH_ASKPASS"] = "/usr/bin/false"

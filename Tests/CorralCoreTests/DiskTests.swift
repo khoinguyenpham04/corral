@@ -362,6 +362,15 @@ struct ReflogTests {
     }
 }
 
+struct SavedChangesTests {
+    /// Paths from `git status --porcelain -z`: a rename by its new name, the old one skipped.
+    @Test func readsChangedPathsFromPorcelain() {
+        let output = " M edited.txt\0R  renamed.txt\0original.txt\0?? dir/with space.txt\0A  new\0"
+        #expect(WorktreeGit.changedPaths(inPorcelain: output) == ["edited.txt", "renamed.txt", "dir/with space.txt", "new"])
+        #expect(WorktreeGit.changedPaths(inPorcelain: "").isEmpty)
+    }
+}
+
 struct VolumeSpaceTests {
     /// A tenth free counts as low, but never less than 15 GB nor more than 50 GB.
     @Test func lowMeansUnderATenthWithinLimits() {

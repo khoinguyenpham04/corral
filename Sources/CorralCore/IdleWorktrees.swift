@@ -201,11 +201,19 @@ enum WorktreeGit {
             Subprocess.run(git, ["-C", directory, "-c", "core.fsmonitor=false"] + arguments, timeout: 30)
         }
         let path = worktree.path
-        let status = run(path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
+        let status = run(path, ["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"])
         let files = run(path, ["ls-files", "-v", "-z"])
         var changes: Int?
-        if let status, let files { changes = Self.changes(inPorcelain: status) + hiddenEdits(inLsFiles: files, root: path) }
-        return GitState(changes: changes, unsavedCommits: unsavedCommits(at: ["-C", path], repoPath: worktree.repoPath, git: git), checkedAt: now)
+        var changed: [String]?
+        if let status, let files {
+            let paths = changedPaths(inPorcelain: status)
+            changes = paths.count + hiddenEdits(inLsFiles: files, root: path)
+            changed = Array(paths.prefix(20))
+        }
+        return GitState(
+            changes: changes, unsavedCommits: unsavedCommits(at: ["-C", path], repoPath: worktree.repoPath, git: git), changedFiles: changed,
+            checkedAt: now
+        )
     }
 
     /// Commits only a worktree's entry keeps: its HEAD, everything HEAD's log still has (a
@@ -265,9 +273,18 @@ enum WorktreeGit {
         [40, 64].contains(text.count) && text.allSatisfy(\.isHexDigit)
     }
 
-    /// One line per changed path in `git status --porcelain`.
-    static func changes(inPorcelain output: String) -> Int {
-        output.split(separator: "\n").count
+    /// The changed paths in `git status --porcelain -z`, one per entry, with the two-letter
+    /// status and its space taken off. A rename or copy is listed by its new path; the old one
+    /// that follows it is skipped.
+    static func changedPaths(inPorcelain output: String) -> [String] {
+        var paths: [String] = []
+        var fields = output.utf8.split(separator: 0).makeIterator()
+        while let field = fields.next() {
+            guard field.count > 3 else { continue }
+            paths.append(String(decoding: field.dropFirst(3), as: UTF8.self))
+            if field.prefix(2).contains(where: { $0 == UInt8(ascii: "R") || $0 == UInt8(ascii: "C") }) { _ = fields.next() }
+        }
+        return paths
     }
 
     /// Files git status keeps quiet about, from `git ls-files -v -z`: assume-unchanged ones
