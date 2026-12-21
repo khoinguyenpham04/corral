@@ -215,11 +215,14 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
     /// The ref its uncommitted changes were saved to right before it moved
     /// (`refs/corral/saved/...`), shaped like a stash so `git stash apply <ref>` brings them back.
     public var saved: String?
+    /// How many uncommitted changes git counted when they were saved.
+    public var savedChanges: Int?
 
     public init(
         id: UUID = UUID(), name: String, repoName: String, path: String, trashedPath: String, adminDir: String,
         originalAdmin: String? = nil, gitFile: String? = nil, repoPath: String, branch: String?, commit: String? = nil,
-        identity: FolderIdentity? = nil, freeable: UInt64, trashedAt: Date, parked: Bool? = nil, saved: String? = nil
+        identity: FolderIdentity? = nil, freeable: UInt64, trashedAt: Date, parked: Bool? = nil, saved: String? = nil,
+        savedChanges: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -237,6 +240,7 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
         self.trashedAt = trashedAt
         self.parked = parked
         self.saved = saved
+        self.savedChanges = savedChanges
     }
 }
 
@@ -244,9 +248,9 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
 ///
 /// Git keeps an entry for each worktree (.git/worktrees/<id>) with its HEAD, its log, its
 /// index and any refs of its own, and the worktree's `.git` file names it. Right before a
-/// worktree moves, Corral locks its entry, so neither `git worktree prune` nor `git gc`
-/// removes it, and renames it to a name git never gives a worktree, pointing the folder's
-/// `.git` at the new name. The old name is free for git to reuse, and no copy of the folder,
+/// worktree moves, Corral saves its uncommitted changes to git, under refs/corral/saved, and
+/// locks its entry, so neither `git worktree prune` nor `git gc` removes it, and renames it to
+/// a name git never gives a worktree, pointing the folder's `.git` at the new name. The old name is free for git to reuse, and no copy of the folder,
 /// wherever it ends up, can ever attach to another worktree's entry. Once the folder is in the
 /// Trash, the entry's HEAD moves off the branch so the branch can be checked out elsewhere.
 ///
@@ -260,6 +264,7 @@ public enum WorktreeTrash {
 
     static let lockReason = "In the Trash, moved there by Corral. Put it back and Corral unlocks it; empty the Trash and Corral removes this entry."
     static let keptReason = "Kept by Corral: it holds work found nowhere else, commits no branch has or changes staged in it. Save that work, then remove this entry with git worktree remove --force --force."
+    static let saveFailedReason = "Corral couldn't save its changes to git, so it stayed."
 
     static func releasedReason(_ branch: String?) -> String {
         let back = branch.map { "git worktree unlock on it and git switch \($0) in it" } ?? "git worktree unlock on it"
@@ -321,8 +326,9 @@ public enum WorktreeTrash {
     }
 
     /// The second half, right after a fresh look at what's running: moves the worktrees
-    /// nothing holds, one at a time, writing each down as it goes. `running` maps a worktree
-    /// something runs in, by the snapshot's reckoning, to what it is.
+    /// nothing holds but uncommitted changes, one at a time, saving those changes to git and
+    /// writing each down as it goes. `running` maps a worktree something runs in, by the
+    /// snapshot's reckoning, to what it is.
     public static func move(
         _ checked: [Checked], processes: [ProcessRecord], running: [String: String], hibernated: [HibernationRecord], store: WorktreeStore
     ) -> Result {
@@ -352,7 +358,8 @@ public enum WorktreeTrash {
             usage.nested = nested
             usage.keepsIDs = DiskUsage.keepsIDs(worktree.path)
             let holds = IdleWorktrees.holds(worktree, usage: usage, git: git, processes: processes, hibernated: hibernated, running: running)
-            if let hold = holds.first {
+            // Uncommitted changes are saved below; anything else keeps it.
+            if let hold = holds.first(where: { !$0.isSaveable }) {
                 keep(hold.reason)
                 continue
             }
@@ -372,15 +379,31 @@ public enum WorktreeTrash {
                 keep("Git couldn't say which branch it's on, so it stayed.")
                 continue
             }
+            // Its uncommitted changes go into git first, before anything else changes, so nothing
+            // in it is lost whatever happens next.
+            var saved: Saved?
+            if let changes = git.changes, changes > 0 {
+                guard let done = entries.save(worktree, commit, branch) else {
+                    keep(saveFailedReason)
+                    continue
+                }
+                saved = done
+            }
+            // A move that didn't happen leaves no saved copy behind: the changes are still in the folder.
+            func dropSaved() {
+                if let saved { entries.dropSaved(worktree.repoPath, saved) }
+            }
             let parkedAdmin = admin + ".corral-" + String(UInt32.random(in: .min ... .max), radix: 16)
             let original = URL(fileURLWithPath: worktree.path)
             var record = TrashedWorktree(
                 name: worktree.name, repoName: worktree.repoName, path: worktree.path, trashedPath: "", adminDir: parkedAdmin,
                 originalAdmin: admin, gitFile: contents, repoPath: worktree.repoPath, branch: branch, commit: commit,
-                identity: identity, freeable: item.usage?.freeable ?? 0, trashedAt: Date()
+                identity: identity, freeable: item.usage?.freeable ?? 0, trashedAt: Date(), saved: saved?.ref,
+                savedChanges: saved == nil ? nil : git.changes
             )
             // Written down before anything changes, so a crash part way leaves something to finish from.
             guard store.addTrashed(record) else {
+                dropSaved()
                 keep("Corral couldn't write down the move, so it didn't start it.")
                 continue
             }
@@ -394,6 +417,7 @@ public enum WorktreeTrash {
                     unlock(parkedAdmin)
                 }
                 store.removeTrashed([record.id])
+                dropSaved()
             }
             // Locked, then the .git file points at the new name, then the entry takes it: a crash
             // between leaves a pointer to a name nobody has, never to another worktree's entry.
@@ -534,7 +558,9 @@ public enum WorktreeTrash {
         // stands only if the entry's index and log didn't change while git was asked.
         let answers = gone.map { item in
             let before = touched(item.adminDir)
-            return (item, entries.unsaved(item.adminDir, item.repoPath), entries.staged(item.adminDir), before)
+            // Changes staged when it moved are in the copy saved to git then, so they don't count.
+            let staged = item.saved == nil ? entries.staged(item.adminDir) : false
+            return (item, entries.unsaved(item.adminDir, item.repoPath), staged, before)
         }
         locked {
             var done = Set<UUID>()
@@ -783,7 +809,8 @@ public enum WorktreeTrash {
         case unknown
     }
 
-    /// What Corral asks of git about a worktree's entry. Tests swap in their own.
+    /// What Corral asks of git about a worktree's entry, and how it saves a worktree's changes.
+    /// Tests swap in their own.
     struct Entries: Sendable {
         /// The commit HEAD is on.
         var head: @Sendable (_ admin: String) -> String?
@@ -800,6 +827,14 @@ public enum WorktreeTrash {
         var unsaved: @Sendable (_ admin: String, _ repoPath: String) -> Int?
         /// Whether the entry's index holds changes staged on top of its HEAD; nil when git can't say.
         var staged: @Sendable (_ admin: String) -> Bool? = { _ in false }
+        /// Saves a worktree's uncommitted changes on top of `head`; nil when they couldn't be saved.
+        var save: @Sendable (_ worktree: LinkedWorktree, _ head: String, _ branch: String?) -> Saved? = { worktree, head, branch in
+            WorktreeTrash.save(worktree, head: head, branch: branch)
+        }
+        /// Deletes a saved copy again, only while its ref still points at it.
+        var dropSaved: @Sendable (_ repoPath: String, _ saved: Saved) -> Void = { repoPath, saved in
+            WorktreeTrash.drop(saved, repoPath: repoPath)
+        }
 
         static let git = Entries(
             head: { admin in run(["--git-dir=" + admin, "rev-parse", "--verify", "HEAD"]) },
@@ -843,6 +878,100 @@ public enum WorktreeTrash {
             guard let git = Subprocess.git else { return nil }
             return Subprocess.run(git, quiet + arguments, timeout: 30)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    /// A worktree's uncommitted changes, saved to git right before it moved.
+    struct Saved: Equatable, Sendable {
+        /// `refs/corral/saved/<folder>-<yyyyMMdd-HHmmss>`.
+        var ref: String
+        /// The commit the ref points at.
+        var commit: String
+    }
+
+    /// Saves everything uncommitted in a worktree to a commit shaped like a stash, so
+    /// `git stash apply <ref>` brings it all back: its first parent is `head`, its second a
+    /// commit of what was staged, and its tree is every file on disk that isn't ignored,
+    /// untracked ones, symlinks and edits git status hides included. The ref is new, under
+    /// refs/corral/saved, and nothing else is written: not the worktree, not its index, which
+    /// git reads only through a copy. Nil if any step fails, or if it's a sparse checkout, whose
+    /// files outside the cone aren't on disk to save.
+    static func save(_ worktree: LinkedWorktree, head: String, branch: String?, now: Date = Date()) -> Saved? {
+        guard let git = Subprocess.git else { return nil }
+        let fm = FileManager.default
+        let scratch = (NSTemporaryDirectory() as NSString).appendingPathComponent("corral-save-" + UUID().uuidString)
+        guard (try? fm.createDirectory(atPath: scratch, withIntermediateDirectories: false)) != nil else { return nil }
+        defer { try? fm.removeItem(atPath: scratch) }
+        // With core.fsmonitor on, reading an index starts a file-watching daemon; a split index
+        // would leave its shared half in the repository.
+        func status(_ arguments: [String], _ environment: [String: String] = [:], timeout: TimeInterval = 30) -> (Int32, String)? {
+            Subprocess.runStatus(
+                git, ["-C", worktree.path, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"] + arguments,
+                environment: environment, timeout: timeout
+            ).map { ($0.status, $0.output.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        func run(_ arguments: [String], _ environment: [String: String] = [:], timeout: TimeInterval = 30) -> String? {
+            guard let (code, output) = status(arguments, environment, timeout: timeout), code == 0 else { return nil }
+            return output
+        }
+        // Exits 1 when it isn't set.
+        switch status(["config", "--bool", "core.sparseCheckout"]) {
+        case (0, "false")?, (1, _)?: break
+        default: return nil
+        }
+        // Everything on disk: HEAD's files read into an index of its own, then every file
+        // added, which hashes each one afresh, so edits behind assume-unchanged count.
+        let everything = ["GIT_INDEX_FILE": scratch + "/everything"]
+        guard run(["read-tree", head], everything) != nil, run(["add", "-A"], everything, timeout: 300) != nil,
+              let tree = run(["write-tree"], everything)
+        else { return nil }
+        // What was staged, from a copy of its index. An index in the middle of a merge has no
+        // tree to write. No index at all is an empty one, as git sees it.
+        let index = scratch + "/index"
+        if access(worktree.adminDir + "/index", F_OK) == 0 {
+            guard (try? fm.copyItem(atPath: worktree.adminDir + "/index", toPath: index)) != nil else { return nil }
+        }
+        guard let stagedTree = run(["write-tree"], ["GIT_INDEX_FILE": index]) else { return nil }
+        // Saving never fails for want of a name and email.
+        let identity = run(["var", "GIT_COMMITTER_IDENT"]) != nil && run(["var", "GIT_AUTHOR_IDENT"]) != nil ? [:] : [
+            "GIT_AUTHOR_NAME": "Corral", "GIT_AUTHOR_EMAIL": "corral@localhost", "GIT_COMMITTER_NAME": "Corral", "GIT_COMMITTER_EMAIL": "corral@localhost",
+        ]
+        let on = branch ?? "(no branch)"
+        guard let staged = run(["commit-tree", "--no-gpg-sign", stagedTree, "-p", head, "-m", "index on \(on)"], identity),
+              let commit = run([
+                  "commit-tree", "--no-gpg-sign", tree, "-p", head, "-p", staged,
+                  "-m", "Saved by Corral before moving \(worktree.name) to the Trash", "-m", "Path: \(worktree.path)\nBranch: \(on)",
+              ], identity)
+        else { return nil }
+        let base = savedRefName(Paths.name(worktree.path), now: now)
+        // Only ever a new ref: another worktree of the same name saved in the same second gets the next number.
+        for candidate in [base, base + "-2", base + "-3"] {
+            guard run(["check-ref-format", candidate]) != nil else { continue }
+            if run(["update-ref", "-m", "corral: saved \(worktree.name)", candidate, commit, ""]) != nil {
+                return Saved(ref: candidate, commit: commit)
+            }
+        }
+        return nil
+    }
+
+    /// `refs/corral/saved/<folder>-<yyyyMMdd-HHmmss>`, in local time, with anything a ref name
+    /// can't hold in the folder's name made a dash.
+    static func savedRefName(_ folder: String, now: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        var name = String(folder.unicodeScalars.map { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar)) ? Character(scalar) : "-"
+        })
+        while name.contains("..") { name = name.replacingOccurrences(of: "..", with: ".") }
+        while name.hasPrefix(".") { name.removeFirst() }
+        if name.isEmpty { name = "worktree" }
+        return "refs/corral/saved/\(name)-\(formatter.string(from: now))"
+    }
+
+    /// Deletes a saved copy's ref, if it still points at that copy.
+    static func drop(_ saved: Saved, repoPath: String) {
+        guard let git = Subprocess.git else { return }
+        _ = Subprocess.run(git, ["-C", repoPath, "update-ref", "-d", saved.ref, saved.commit], timeout: 30)
     }
 
     /// The Finder's Move to Trash, which Put Back in Finder understands.

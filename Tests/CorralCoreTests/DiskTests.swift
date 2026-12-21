@@ -369,6 +369,16 @@ struct SavedChangesTests {
         #expect(WorktreeGit.changedPaths(inPorcelain: output) == ["edited.txt", "renamed.txt", "dir/with space.txt", "new"])
         #expect(WorktreeGit.changedPaths(inPorcelain: "").isEmpty)
     }
+
+    /// Ref names keep to what git allows, whatever the folder is called.
+    @Test func refNamesAreSafe() {
+        let now = Date()
+        #expect(WorktreeTrash.savedRefName("iframe-block", now: now).hasPrefix("refs/corral/saved/iframe-block-"))
+        #expect(WorktreeTrash.savedRefName(".hidden..name@{x}", now: now).hasPrefix("refs/corral/saved/hidden.name--x--"))
+        #expect(WorktreeTrash.savedRefName("café", now: now).hasPrefix("refs/corral/saved/caf--"))
+        #expect(WorktreeTrash.savedRefName("...", now: now).hasPrefix("refs/corral/saved/worktree-"))
+        #expect(WorktreeTrash.savedRefName("x", now: now).count == "refs/corral/saved/x-yyyyMMdd-HHmmss".count)
+    }
 }
 
 struct VolumeSpaceTests {
@@ -395,7 +405,7 @@ struct WorktreeTrashTests {
     static let commit = "4f3c2b1a9e8d7c6b5a4f3c2b1a9e8d7c6b5a4f3c"
 
     /// What git would do to an entry, done to the files, for repos made in the sandbox.
-    static func entries(unsaved: Int? = 0, staged: Bool? = false, knowsBranch: Bool = true) -> WorktreeTrash.Entries {
+    static func entries(unsaved: Int? = 0, staged: Bool? = false, knowsBranch: Bool = true, saves: Bool = true) -> WorktreeTrash.Entries {
         WorktreeTrash.Entries(
             head: { _ in commit },
             state: { admin in
@@ -408,7 +418,9 @@ struct WorktreeTrashTests {
             tip: { _, _ in commit },
             checkedOut: { _, _ in false },
             unsaved: { _, _ in unsaved },
-            staged: { _ in staged }
+            staged: { _ in staged },
+            save: { worktree, head, _ in saves ? WorktreeTrash.Saved(ref: "refs/corral/saved/\(worktree.name)-20261221-120000", commit: head) : nil },
+            dropSaved: { _, _ in }
         )
     }
 
@@ -575,11 +587,13 @@ struct WorktreeTrashTests {
         #expect(store.trashed.count == 1)
     }
 
-    /// What git, the process list and the snapshot say right before moving decides.
+    /// What git, the process list and the snapshot say right before moving decides. Changes
+    /// that couldn't be saved keep it too.
     @Test func checksAgainRightBeforeMoving() throws {
         let sandbox = try Sandbox()
         let (item, store) = try setUp(sandbox)
-        #expect(trash([item], store, sandbox, changes: 2).kept.first?.reason == Hold.changes(2).reason)
+        let unsaveable = trash([item], store, sandbox, changes: 2, entries: Self.entries(saves: false))
+        #expect(unsaveable.kept.first?.reason == WorktreeTrash.saveFailedReason)
         let shell = ProcessRecord(pid: 10, ppid: 1, path: "/bin/zsh", cwd: item.worktree.path)
         #expect(trash([item], store, sandbox, processes: [shell]).kept.first?.reason == Hold.inUse("zsh").reason)
         let started = trash([item], store, sandbox, running: [item.worktree.path: "astro dev :4461"])
@@ -598,6 +612,40 @@ struct WorktreeTrashTests {
         #expect(result.trashed.isEmpty)
         #expect(result.kept.first?.reason == Hold.nested(item.worktree.path + "/node_modules/inner").reason)
         #expect(FileManager.default.fileExists(atPath: item.worktree.path))
+    }
+
+    /// Uncommitted changes don't keep it: they're saved, and the record says where and how many.
+    @Test func changesAreSavedThenItMoves() throws {
+        let sandbox = try Sandbox()
+        let (item, store) = try setUp(sandbox)
+        let trashed = try #require(trash([item], store, sandbox, changes: 3).trashed.first)
+        #expect(trashed.saved == "refs/corral/saved/iframe-block-20261221-120000")
+        #expect(trashed.savedChanges == 3)
+        #expect(store.trashed.first?.saved == trashed.saved)
+        // Nothing to save, nothing recorded.
+        let other = try Sandbox()
+        let (clean, cleanStore) = try setUp(other)
+        let moved = try #require(trash([clean], cleanStore, other).trashed.first)
+        #expect(moved.saved == nil && moved.savedChanges == nil)
+    }
+
+    /// Gone with its changes saved: the changes it had staged are in that copy, so they don't
+    /// keep its entry. Commits no branch has still do.
+    @Test func savedStagedChangesDontKeepTheEntry() throws {
+        let sandbox = try Sandbox()
+        let (item, store) = try setUp(sandbox)
+        let trashed = try #require(trash([item], store, sandbox, changes: 1).trashed.first)
+        try FileManager.default.removeItem(atPath: trashed.trashedPath)
+        WorktreeTrash.settle(store: store, entries: Self.entries(staged: true), dotGit: Sandbox.dotGit)
+        #expect(!WorktreeCatalog.isDirectory(trashed.adminDir))
+        #expect(store.trashed.isEmpty)
+
+        let other = try Sandbox()
+        let (again, againStore) = try setUp(other)
+        let kept = try #require(trash([again], againStore, other, changes: 1).trashed.first)
+        try FileManager.default.removeItem(atPath: kept.trashedPath)
+        WorktreeTrash.settle(store: againStore, entries: Self.entries(unsaved: 1, staged: true), dotGit: Sandbox.dotGit)
+        #expect(lock(kept.adminDir) == WorktreeTrash.keptReason)
     }
 
     @Test func leavesAWorktreeThatMovedAlone() throws {
@@ -958,6 +1006,168 @@ struct RealGitTests {
         try FileManager.default.removeItem(atPath: trashed.trashedPath)
         WorktreeTrash.settle(store: store)
         #expect(try git(["-C", main, "worktree", "list", "--porcelain"]).contains("locked " + WorktreeTrash.keptReason))
+    }
+
+    /// Both halves of a move with git doing the work, into a Trash folder in the sandbox.
+    func moveToTrash(
+        _ worktree: LinkedWorktree, _ store: WorktreeStore, _ sandbox: Sandbox, trash: ((URL) throws -> URL)? = nil
+    ) -> WorktreeTrash.Result {
+        let checked = WorktreeTrash.check([IdleWorktree(worktree: worktree, usage: DiskUsage(), git: nil)], dotGit: ".git") { WorktreeGit.state(of: $0) }
+        return WorktreeTrash.move(checked, processes: [], running: [:], hibernated: [], store: store, dotGit: ".git", entries: .git) { url in
+            if let trash { return try trash(url) }
+            try FileManager.default.createDirectory(atPath: sandbox.root + "/.Trash", withIntermediateDirectories: true)
+            let destination = URL(fileURLWithPath: sandbox.root + "/.Trash/" + url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        }
+    }
+
+    /// Refs under refs/corral, one per line.
+    func savedRefs(_ main: String) throws -> String {
+        try git(["-C", main, "for-each-ref", "--format=%(refname)", "refs/corral"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A worktree with an edit, a staged change, an untracked file and symlink, and ignored
+    /// packages: committed files, then the changes on top.
+    func changedWorktree(_ sandbox: Sandbox) throws -> (main: String, feature: LinkedWorktree) {
+        let main = try repo(sandbox)
+        let path = sandbox.root + "/feature"
+        try sandbox.file("feature/.gitignore", "node_modules/\n")
+        try sandbox.file("feature/edited.txt", "before\n")
+        try sandbox.file("feature/staged.txt", "before\n")
+        try git(["-C", path, "add", "."])
+        try git(["-C", path, "commit", "-q", "-m", "files"])
+        try sandbox.file("feature/edited.txt", "edited\n")
+        try sandbox.file("feature/staged.txt", "staged\n")
+        try git(["-C", path, "add", "staged.txt"])
+        try sandbox.file("feature/new.txt", "new\n")
+        try FileManager.default.createSymbolicLink(atPath: path + "/link", withDestinationPath: "edited.txt")
+        try sandbox.file("feature/node_modules/pkg/index.js", "module.exports = 1\n")
+        return (main, try worktree(main) { $0.branch == "feature" })
+    }
+
+    /// Uncommitted changes are saved to a ref shaped like a stash before the worktree moves,
+    /// without touching its index, and `git stash apply` brings them back in a fresh checkout
+    /// of the branch. Ignored files aren't saved.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func changesAreSavedAndComeBackWithStashApply() throws {
+        let sandbox = try Sandbox()
+        let (main, feature) = try changedWorktree(sandbox)
+        let state = WorktreeGit.state(of: feature)
+        #expect(state.changes == 4)
+        #expect(Set(state.changedFiles ?? []) == ["edited.txt", "staged.txt", "new.txt", "link"])
+
+        let index = feature.adminDir + "/index"
+        let before = try Data(contentsOf: URL(fileURLWithPath: index))
+        let modified = try FileManager.default.attributesOfItem(atPath: index)[.modificationDate] as? Date
+        var untouched = false
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let result = moveToTrash(feature, store, sandbox) { url in
+            // Saved by now, and the index is as it was.
+            let admin = try #require(WorktreeCatalog.adminDir(ofGitFile: url.path + "/.git"))
+            untouched = try Data(contentsOf: URL(fileURLWithPath: admin + "/index")) == before
+                && FileManager.default.attributesOfItem(atPath: admin + "/index")[.modificationDate] as? Date == modified
+            try FileManager.default.createDirectory(atPath: sandbox.root + "/.Trash", withIntermediateDirectories: true)
+            let destination = URL(fileURLWithPath: sandbox.root + "/.Trash/feature")
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        }
+        #expect(untouched)
+        let trashed = try #require(result.trashed.first)
+        let ref = try #require(trashed.saved)
+        #expect(ref.hasPrefix("refs/corral/saved/feature-"))
+        #expect(trashed.savedChanges == 4)
+        #expect(try savedRefs(main) == ref)
+        // Its second parent holds what was staged, and only that.
+        #expect(try git(["-C", main, "show", ref + "^2:staged.txt"]) == "staged\n")
+        #expect(try git(["-C", main, "show", ref + "^2:edited.txt"]) == "before\n")
+        #expect(try git(["-C", main, "log", "-1", "--format=%s", ref]).hasPrefix("Saved by Corral before moving feature to the Trash"))
+
+        let fresh = sandbox.root + "/fresh"
+        try git(["-C", main, "worktree", "add", "-q", fresh, "feature"])
+        try git(["-C", fresh, "stash", "apply", "-q", ref])
+        #expect(try String(contentsOfFile: fresh + "/edited.txt", encoding: .utf8) == "edited\n")
+        #expect(try String(contentsOfFile: fresh + "/staged.txt", encoding: .utf8) == "staged\n")
+        #expect(try String(contentsOfFile: fresh + "/new.txt", encoding: .utf8) == "new\n")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: fresh + "/link") == "edited.txt")
+        #expect(!FileManager.default.fileExists(atPath: fresh + "/node_modules"))
+    }
+
+    /// Nothing uncommitted, nothing saved.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func aCleanWorktreeSavesNothing() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        let feature = try worktree(main) { $0.branch == "feature" }
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let trashed = try #require(moveToTrash(feature, store, sandbox).trashed.first)
+        #expect(trashed.saved == nil)
+        #expect(try savedRefs(main).isEmpty)
+    }
+
+    /// A sparse checkout's files outside its cone aren't on disk to save, so it stays.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func aSparseCheckoutStays() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        let feature = try worktree(main) { $0.branch == "feature" }
+        try git(["-C", feature.path, "config", "core.sparseCheckout", "true"])
+        try sandbox.file("feature/scratch.txt", "notes")
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let result = moveToTrash(feature, store, sandbox)
+        #expect(result.trashed.isEmpty)
+        #expect(result.kept.first?.reason == WorktreeTrash.saveFailedReason)
+        #expect(FileManager.default.fileExists(atPath: feature.path + "/scratch.txt"))
+        #expect(try savedRefs(main).isEmpty)
+        #expect(store.trashed.isEmpty)
+    }
+
+    /// When macOS can't move it after its changes were saved, it's back as it was and the
+    /// saved copy is gone again.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func aMoveThatFailsAfterSavingDropsTheRef() throws {
+        let sandbox = try Sandbox()
+        let (main, feature) = try changedWorktree(sandbox)
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        var savedBeforeTrash = ""
+        let result = moveToTrash(feature, store, sandbox) { _ in
+            savedBeforeTrash = try savedRefs(main)
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        #expect(result.trashed.isEmpty)
+        #expect(result.kept.first?.reason.hasPrefix("macOS couldn't move it") == true)
+        #expect(savedBeforeTrash.hasPrefix("refs/corral/saved/feature-"))
+        #expect(try savedRefs(main).isEmpty)
+        #expect(try String(contentsOfFile: feature.path + "/edited.txt", encoding: .utf8) == "edited\n")
+        #expect(WorktreeCatalog.adminDir(ofGitFile: feature.path + "/.git").map { WorktreeCatalog.same($0, feature.adminDir) } == true)
+        #expect(store.trashed.isEmpty)
+    }
+
+    /// Gone with its staged changes saved: they don't keep its entry, and the saved copy stays.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func savedStagedChangesLetTheEntryGo() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        try sandbox.file("feature/staged.txt", "staged")
+        try git(["-C", sandbox.root + "/feature", "add", "staged.txt"])
+        let feature = try worktree(main) { $0.branch == "feature" }
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let trashed = try #require(moveToTrash(feature, store, sandbox).trashed.first)
+        #expect(trashed.saved != nil)
+        try FileManager.default.removeItem(atPath: trashed.trashedPath)
+        WorktreeTrash.settle(store: store)
+        #expect(!WorktreeCatalog.isDirectory(trashed.adminDir))
+        #expect(store.trashed.isEmpty)
+        #expect(try savedRefs(main) == trashed.saved)
+    }
+
+    /// A repository with no name and email to commit as still saves, as Corral.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func savesWithoutAGitIdentity() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        for (key, value) in [("user.name", ""), ("user.email", ""), ("user.useConfigOnly", "true")] {
+            try git(["-C", main, "config", key, value])
+        }
+        try sandbox.file("feature/scratch.txt", "notes")
+        let feature = try worktree(main) { $0.branch == "feature" }
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let ref = try #require(moveToTrash(feature, store, sandbox).trashed.first?.saved)
+        #expect(try git(["-C", main, "log", "-1", "--format=%an <%ae>", ref]) == "Corral <corral@localhost>\n")
     }
 
     /// A detached HEAD that was rebased, then left for another commit: the rebased commit is
