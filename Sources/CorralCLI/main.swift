@@ -17,7 +17,7 @@ USAGE
       --print                       print the resume command instead of running it
   corral stop PID…                stop the process group a PID belongs to
       --force                       also stop agents mid-task, and things another app owns
-  corral disk                     idle worktrees, by the disk space moving each to the Trash frees
+  corral disk                     idle worktrees: which are done, and what each frees
   corral log [--all]              what Corral stopped, hibernated and woke, newest last
   corral status                   one line, for shell prompts and status bars
   corral version [--check]        this version; --check asks GitHub for a newer one
@@ -84,6 +84,37 @@ func emit<T: Encodable>(_ value: T) {
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("corral: \(message)\n".utf8))
     exit(1)
+}
+
+/// `corral disk --json`: the report as it encodes, with each worktree's tier ("ready",
+/// "review" or "keep") beside the rest of its fields.
+struct TieredReport: Encodable {
+    let report: DiskReport
+    let now: Date
+
+    struct Row: Encodable {
+        let item: IdleWorktree
+        let tier: Tier
+
+        func encode(to encoder: Encoder) throws {
+            try item.encode(to: encoder)
+            var container = encoder.container(keyedBy: Keys.self)
+            let name = switch tier {
+            case .ready: "ready"
+            case .review: "review"
+            case .keep: "keep"
+            }
+            try container.encode(name, forKey: .tier)
+        }
+    }
+
+    enum Keys: String, CodingKey { case worktrees, progress, tier }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: Keys.self)
+        try container.encode(report.worktrees.map { Row(item: $0, tier: $0.tier(now: now)) }, forKey: .worktrees)
+        try container.encodeIfPresent(report.progress, forKey: .progress)
+    }
 }
 
 let engine = Engine()
@@ -241,11 +272,13 @@ case "disk":
         if progress { FileHandle.standardError.write(Data("\rMeasuring \(index + 1) of \(stale.count)…".utf8)) }
         if let entry = monitor.measure(worktree) { measured[worktree.path] = entry }
     }
-    if progress, !stale.isEmpty { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) }
+    if progress { FileHandle.standardError.write(Data("\r\u{1B}[KChecking which branches are merged…".utf8)) }
+    let landings = monitor.landings(worktrees.filter { !running.contains($0.path) })
+    if progress { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) }
     let report = IdleWorktrees.report(
-        worktrees, measured: measured, running: running, processes: await engine.processTable(), hibernated: store.all()
+        worktrees, measured: measured, running: running, processes: await engine.processTable(), hibernated: store.all(), landings: landings
     )
-    if json { emit(report) } else { out.disk(report) }
+    if json { emit(TieredReport(report: report, now: Date())) } else { out.disk(report) }
 
 case "log":
     let entries = activity.recent(limit: arguments.contains("--all") ? .max : 30).reversed()

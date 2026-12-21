@@ -31,6 +31,8 @@ public final class WorktreeStore: @unchecked Sendable {
         var repositories: [String] = []
         var measured: [String: Measured] = [:]
         var trashed: [TrashedWorktree] = []
+        /// Whether each worktree's commit is in its repository's default branch, by path.
+        var landings: [String: LandingRecord] = [:]
         /// Some part didn't decode (a newer or older Corral wrote it), so the file is backed up
         /// before it's written over.
         var lossy = false
@@ -45,13 +47,16 @@ public final class WorktreeStore: @unchecked Sendable {
             self.measured = measured.compactMapValues(\.value)
             let trashed = (try? container.decodeIfPresent([Lenient<TrashedWorktree>].self, forKey: .trashed)) ?? []
             self.trashed = trashed.compactMap(\.value)
-            lossy = self.measured.count != measured.count || self.trashed.count != trashed.count
+            let landings = (try? container.decodeIfPresent([String: Lenient<LandingRecord>].self, forKey: .landings)) ?? [:]
+            self.landings = landings.compactMapValues(\.value)
+            lossy = self.measured.count != measured.count || self.trashed.count != trashed.count || self.landings.count != landings.count
         }
 
-        enum CodingKeys: String, CodingKey { case schema, repositories, measured, trashed }
+        enum CodingKeys: String, CodingKey { case schema, repositories, measured, trashed, landings }
 
         static func == (a: State, b: State) -> Bool {
             a.schema == b.schema && a.repositories == b.repositories && a.measured == b.measured && a.trashed == b.trashed
+                && a.landings == b.landings
         }
     }
 
@@ -119,7 +124,7 @@ public final class WorktreeStore: @unchecked Sendable {
 
     /// A locked read-modify-write. `saved` is false when a change couldn't be written.
     @discardableResult
-    private func withState<T>(_ change: (inout State) -> T) -> (value: T, saved: Bool) {
+    func withState<T>(_ change: (inout State) -> T) -> (value: T, saved: Bool) {
         lock.lock()
         defer { lock.unlock() }
         let directory = url.deletingLastPathComponent()
@@ -1009,7 +1014,7 @@ public final class WorktreeMonitor: @unchecked Sendable {
     /// Where each worktree's commit stands against its repository's default branch, by path.
     /// Worktrees git couldn't answer for are left out.
     public func landings(_ worktrees: [LinkedWorktree]) -> [String: Landing] {
-        [:]
+        LandingCheck.landings(worktrees, store: store)
     }
 
     /// Whether a worktree needs measuring again: it never was, git or its top folder changed
