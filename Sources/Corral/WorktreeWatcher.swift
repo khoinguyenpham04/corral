@@ -14,6 +14,10 @@ final class WorktreeWatcher {
     private let monitor = WorktreeMonitor()
     private var worktrees: [LinkedWorktree] = []
     private var measured: [String: WorktreeStore.Measured] = [:]
+    /// Where each worktree's commit stands against its repository's default branch.
+    private var landings: [String: Landing] = [:]
+    private var landingsAsked = 0
+    private var landingsTask: Task<Void, Never>?
     private var progress: DiskReport.Progress?
     /// When each worktree last had something running in it, to measure it again once it's idle.
     private var lastRunning: [String: Date] = [:]
@@ -108,7 +112,7 @@ final class WorktreeWatcher {
         guard !worktrees.isEmpty else { return nil }
         return IdleWorktrees.report(
             worktrees, measured: measured, running: Set(snapshot.checkouts.map(\.path)), processes: processes,
-            hibernated: hibernated, progress: progress
+            hibernated: hibernated, landings: landings, progress: progress
         )
     }
 
@@ -201,6 +205,23 @@ final class WorktreeWatcher {
         knownRepos.formUnion(found.map(\.repoPath))
         watch()
         onChange()
+        updateLandings()
+    }
+
+    /// Asks where each worktree's commit stands, in the background. A newer request replaces
+    /// one still waiting its turn.
+    private func updateLandings() {
+        landingsAsked += 1
+        let ask = landingsAsked
+        let previous = landingsTask
+        landingsTask = Task {
+            await previous?.value
+            guard ask == landingsAsked else { return }
+            let monitor = self.monitor
+            let worktrees = self.worktrees
+            landings = await Self.background(.utility) { monitor.landings(worktrees) }
+            onChange()
+        }
     }
 
     /// Worktrees never measured go first, two at a time at utility priority so the list fills
@@ -248,6 +269,7 @@ final class WorktreeWatcher {
         progress = nil
         saveEvents()
         onChange()
+        updateLandings()
     }
 
     // MARK: File events
