@@ -194,7 +194,10 @@ public enum PreviewData {
             ),
             // Review: work main doesn't have, edited today, or not checked yet.
             item("sync-blog-demos", "Claude", title: "Sync blog demos with the docs", 1.6, of: 4.8, edited: 1.8, landing: .open(commits: 3, base: "main")),
-            item("media-usage-reconcile", nil, 1.0, of: 3.8, edited: 3, landing: .open(commits: 12, base: "main"), changes: ["src/media/usage.ts", "src/media/reconcile.ts", "src/media/usage.test.ts", "migrations/0042_media_usage.sql"]),
+            item(
+                "media-usage-reconcile", nil, 1.0, of: 3.8, edited: 3, landing: .open(commits: 12, base: "main"),
+                changes: ["src/media/usage.ts", "src/media/reconcile.ts", "src/media/usage.test.ts", "migrations/0042_media_usage.sql"]
+            ),
             item("marketing-template", "Claude", title: "Marketing site template", 0.6, of: 3.9, edited: 0.3),
             item("theme-tokens", "Codex", repo: "studio", 0.5, of: 2.9, edited: 5, landing: nil),
             item("image-toolbar", "Claude", 0.15, of: 0.9, edited: 9, landing: .open(commits: 1, base: "main"), changes: ["src/editor/ImageToolbar.tsx"]),

@@ -289,7 +289,7 @@ enum WorktreeGit {
         return commits
     }
 
-    private static func isCommitID(_ text: String) -> Bool {
+    static func isCommitID(_ text: String) -> Bool {
         [40, 64].contains(text.count) && text.allSatisfy(\.isHexDigit)
     }
 

@@ -87,7 +87,7 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         saved = try? container.decodeIfPresent(Saved.self, forKey: .saved)
     }
 
-    /// "saved 3 changes to refs/corral/saved/x", for the log and the panel's Activity.
+    /// "saved 3 changes to refs/corral/saved/x".
     public var savedSummary: String? {
         saved.map { "saved \($0.changes == 1 ? "1 change" : "\($0.changes) changes") to \($0.ref)" }
     }

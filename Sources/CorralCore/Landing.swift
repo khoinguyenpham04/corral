@@ -142,7 +142,7 @@ enum LandingCheck {
                 path = String(field.dropFirst("worktree ".count))
             } else if field.hasPrefix("HEAD "), let path {
                 let head = String(field.dropFirst("HEAD ".count))
-                if isCommitID(head), head.contains(where: { $0 != "0" }) { heads[path] = head }
+                if WorktreeGit.isCommitID(head), head.contains(where: { $0 != "0" }) { heads[path] = head }
             }
         }
         return heads
@@ -159,7 +159,7 @@ enum LandingCheck {
             for line in result.output.split(separator: "\n") {
                 let fields = line.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
                 // A tag or a tree has no tree of its own to compare with.
-                guard fields.count == 4, isCommitID(fields[1]), isCommitID(fields[2]) else { continue }
+                guard fields.count == 4, WorktreeGit.isCommitID(fields[1]), WorktreeGit.isCommitID(fields[2]) else { continue }
                 found[fields[0]] = (fields[1], fields[2], fields[3])
             }
             return found
@@ -220,10 +220,6 @@ enum LandingCheck {
     static func quoted(_ path: String) -> String {
         guard path.contains(":") || path.hasPrefix("\"") else { return path }
         return "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
-    }
-
-    static func isCommitID(_ text: String) -> Bool {
-        [40, 64].contains(text.count) && text.allSatisfy(\.isHexDigit)
     }
 
     /// `transform` over `items`, several at once, in order.

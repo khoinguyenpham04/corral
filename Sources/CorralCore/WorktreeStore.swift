@@ -255,9 +255,10 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
 /// index and any refs of its own, and the worktree's `.git` file names it. Right before a
 /// worktree moves, Corral saves its uncommitted changes to git, under refs/corral/saved, and
 /// locks its entry, so neither `git worktree prune` nor `git gc` removes it, and renames it to
-/// a name git never gives a worktree, pointing the folder's `.git` at the new name. The old name is free for git to reuse, and no copy of the folder,
-/// wherever it ends up, can ever attach to another worktree's entry. Once the folder is in the
-/// Trash, the entry's HEAD moves off the branch so the branch can be checked out elsewhere.
+/// a name git never gives a worktree, pointing the folder's `.git` at the new name. The old
+/// name is free for git to reuse, and no copy of the folder, wherever it ends up, can ever
+/// attach to another worktree's entry. Once the folder is in the Trash, the entry's HEAD moves
+/// off the branch so the branch can be checked out elsewhere.
 ///
 /// Put back, by Undo or Finder, the entry is unlocked and back on its branch if it can be.
 /// Dragged out of the Trash somewhere else, it's a worktree there. Only when the folder is gone
