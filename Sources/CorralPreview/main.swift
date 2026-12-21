@@ -147,6 +147,24 @@ MainActor.assumeIsolated {
     render("panel-disk", scheme: .dark) { model in
         model.tab = .disk
     }
+    // The Disk tab with this Mac's worktrees: `corral disk --json > report.json`, then
+    // CORRAL_DISK_REPORT=report.json scripts/build.sh --previews.
+    if let path = ProcessInfo.processInfo.environment["CORRAL_DISK_REPORT"] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = FileManager.default.contents(atPath: path), let report = try? decoder.decode(DiskReport.self, from: data) {
+            for scheme in [ColorScheme.dark, .light] {
+                render(scheme == .dark ? "panel-disk-live" : "panel-disk-live-light", scheme: scheme) { model in
+                    model.tab = .disk
+                    model.disk = report
+                    model.volume = VolumeSpace.home()
+                    if scheme == .light { model.foldedTiers = [] }
+                }
+            }
+        } else {
+            print("failed: couldn't read a disk report from \(path)")
+        }
+    }
     render("panel-disk-armed", scheme: .dark) { model in
         model.tab = .disk
         let ready = model.disk!.ready(now: now)
