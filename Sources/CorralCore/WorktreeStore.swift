@@ -860,20 +860,24 @@ public final class WorktreeMonitor: @unchecked Sendable {
     public let store: WorktreeStore
     private let home: String
     private let dotGit: String
+    private let titles: WorktreeTitles
 
     public init(store: WorktreeStore = .shared, home: String = NSHomeDirectory(), dotGit: String = ".git") {
         self.store = store
         self.home = home
         self.dotGit = dotGit
+        titles = WorktreeTitles(home: home)
     }
 
     /// Every linked worktree Corral can find: in the repositories of these checkouts, in ones
-    /// it has seen before, and behind agents' worktree folders.
+    /// it has seen before, and behind agents' worktree folders. Each is named by the Claude
+    /// Code session that last worked in it, when there was one.
     public func discover(_ checkouts: [Checkout]) -> [LinkedWorktree] {
         let seen = Set(checkouts.filter { $0.kind != .project }.compactMap { WorktreeCatalog.commonDir(forRepo: $0.repoPath, dotGit: dotGit) })
         let repositories = store.remember(seen.union(WorktreeCatalog.repositoriesInAgentFolders(home: home, dotGit: dotGit)))
-        let worktrees = WorktreeCatalog.worktrees(in: repositories, dotGit: dotGit)
+        var worktrees = WorktreeCatalog.worktrees(in: repositories, dotGit: dotGit)
         store.keepMeasurements(for: Set(worktrees.map(\.path)))
+        for index in worktrees.indices { worktrees[index].title = titles.title(for: worktrees[index].path) }
         return worktrees
     }
 
