@@ -188,7 +188,13 @@ struct ActivityKid: View {
         } acts: {
             EmptyView()
         }
-        .help(([entry.source.label] + entry.processes.map { "\($0.pid)  \($0.command)" }).joined(separator: "\n"))
+        .help(([entry.source.label] + entry.processes.map { "\($0.pid)  \($0.command)" } + saved).joined(separator: "\n"))
+    }
+
+    /// Where a worktree's uncommitted changes went before it moved, and how to get them back.
+    private var saved: [String] {
+        guard let summary = entry.savedSummary, let ref = entry.saved?.ref else { return [] }
+        return [summary.prefix(1).uppercased() + summary.dropFirst() + ".", "git stash apply \(ref) brings them back."]
     }
 
     private var color: Color {

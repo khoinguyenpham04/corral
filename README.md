@@ -29,7 +29,7 @@ After that, Corral updates itself. When a new version is out, click **Install** 
 - **Agents by name.** Sessions show their titles and whether they're working, idle or waiting for you. A ☾ marks worktrees with idle agents; click it to hibernate them.
 - **Hibernate and Wake.** One click stops idle agents and frees their memory. Their sessions stay on disk, so Wake picks up where you left off.
 - **Leaked servers.** Dev servers still running after their terminal or agent closed are marked Leaked, and one button stops them all.
-- **Disk by idle worktree.** The Disk tab lists worktrees with nothing running in them, biggest first, by the space removing each frees once the Trash is emptied. Packages pnpm and bun share from their store barely count, so the numbers are often a quarter of what Finder shows; if anything, they're on the low side. When your disk is nearly full, the panel says so.
+- **Disk by idle worktree.** The Disk tab sorts worktrees with nothing running in them into Ready, Review and Keeping. Ready ones are merged into the main branch, squash merges included, and untouched for a day; **Clean up** moves the ones you leave checked to the Trash. Each row is named after the agent session that worked in it and says what removing it frees once the Trash is emptied. Packages pnpm and bun share from their store barely count, so the numbers are often a quarter of what Finder shows; if anything, they're on the low side. When your disk is nearly full, the panel says so.
 - **Safe by default.** Stopping takes two clicks. Corral never touches container VMs or sessions an app manages, never hibernates an agent mid-task, and keeps a log of everything it does.
 
 Press **⌃⌥⌘M** to open it from anywhere, and **⌘1** or **⌘2** to switch between memory and disk. Right-click the icon for a quick Hibernate.
@@ -55,7 +55,7 @@ corral                 worktrees, what runs in them, and their memory
 corral agents --idle   agent sessions idle past the threshold
 corral hibernate       stop idle agents (--dry-run to preview)
 corral wake            resume the hibernated session for this directory
-corral disk            idle worktrees, by the disk space each would free
+corral disk            idle worktrees: ready, to review, or kept, and what each frees
 corral log             everything Corral stopped, hibernated or woke
 corral status          one line for prompts and tmux: "21.1 GB · ☾6"
 ```
@@ -66,7 +66,7 @@ Corral is an early preview, built to be safe to leave running.
 
 - **It looks; you decide.** Corral reads the list of running processes the way Activity Monitor does. Nothing it sees leaves your Mac, and it never asks for your password.
 - **Nothing stops by accident.** Stopping takes two clicks and Hibernate has Undo. Corral never touches container VMs or sessions an app manages, never hibernates an agent mid-task, and logs everything it does under **Activity**.
-- **Uncommitted work never goes to the Trash.** A worktree can go only when git says everything in it is committed and nothing is running in it; commits on no branch, a hibernated session, a lock or another checkout inside keep it where it is. Corral asks git again right before moving anything, and never deletes a commit or a branch. Files git ignores, like `.env`, go with the folder, as they would from Finder. Git's record of the worktree is kept until you empty the Trash, so Undo, or Put Back in Finder, brings it back where it was, on its branch when that's still free.
+- **Uncommitted work is never lost.** Right before a worktree goes to the Trash, Corral saves its uncommitted changes, new files included, to git under `refs/corral/saved/`, and `git stash apply <ref>` brings them back even after the Trash is emptied; `corral log` lists each ref. Nothing goes while something runs in it, and commits on no branch, a hibernated session, a lock, another checkout inside or more than 100 MB of new files keep it where it is. Corral asks git again right before moving anything, and never deletes a commit or a branch. Files git ignores, like `.env`, go with the folder, as they would from Finder. Git's record of the worktree is kept until you empty the Trash, so Undo, or Put Back in Finder, brings it back where it was, on its branch when that's still free.
 - **Want to just look first?** Turn on **Settings → Read-only**, and Corral can't stop or move anything.
 - **Checked updates.** Once a day Corral asks GitHub whether a new version is out. It needs no account, that's its only network request, and you can turn it off. Every install and update is checked against its published SHA-256 fingerprint, and your current version stays in place until the new one is ready.
 - **Easy to remove.** **Settings → Uninstall** moves Corral to the Trash and removes its settings, data, `corral` command and login item. Worktrees it moved to the Trash keep their git entries, locked, with a note saying how to bring them back.

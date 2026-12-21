@@ -145,6 +145,10 @@ struct Output {
         }
         let memory = [.woke, .forgot, .restored].contains(entry.action) ? "" : Format.bytes(entry.memory)
         line(dim(fit(date, 15)) + verb + fit(entry.title, max(20, width - 76)) + dim(fit(entry.checkout ?? "", 22)) + right(memory, 8) + "  " + dim(entry.source.label))
+        // Where its uncommitted changes went, so they can be found after the Trash is emptied.
+        if let summary = entry.savedSummary, let ref = entry.saved?.ref {
+            line(String(repeating: " ", count: 27) + dim(summary + " · git stash apply " + ref))
+        }
     }
 
     /// Idle worktrees in their tiers, ready first, each biggest first by what moving it to the

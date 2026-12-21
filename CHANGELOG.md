@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Cleaning up many worktrees at once, without losing anything.
+
+- **Ready, Review and Keeping.** The Disk tab sorts idle worktrees by whether they're done. Ready ones are merged into the main branch, squash and rebase merges included, and untouched for a day. Review ones have commits main doesn't, or were edited today. Keeping ones hold something Corral won't move. Sections fold, and rows group by repository.
+- **Clean up.** Ready worktrees come checked; uncheck any to keep, then Clean up moves the rest to the Trash in two clicks.
+- **Uncommitted changes are saved, not a reason to stay.** Right before a worktree moves, its changes and new files go to git under `refs/corral/saved/`, shaped like a stash, so `git stash apply <ref>` brings them back after the Trash is emptied. `corral log` and Activity show each ref. More than 100 MB of new files still keeps a worktree, since saving them would take back what moving it frees.
+- **Named by their session.** Rows show the title of the Claude Code session that worked in the worktree instead of a generated folder name.
+- **Measured when they change.** Corral watches idle worktrees with FSEvents, including changes made while it was quit, and measures one again a minute and a half after it goes quiet, instead of every worktree once a day.
+- `corral disk` sorts the same way and says which branches are merged.
+- Fixed: running many git commands at once could hang waiting for a thread to read their output.
+
 ## 0.4.0
 
 A redrawn panel, with ports. And Corral is now free and open source.
