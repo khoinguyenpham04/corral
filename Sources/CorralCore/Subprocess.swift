@@ -78,16 +78,18 @@ enum Subprocess {
             // Written while it runs, without SIGPIPE if it exits before reading it all.
             let handle = stdin.fileHandleForWriting
             _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
-            DispatchQueue.global().async {
+            Thread.detachNewThread {
                 try? handle.write(contentsOf: Data(input.utf8))
                 try? handle.close()
             }
         }
-        // Read while it runs, so a full pipe can never stall it.
+        // Read while it runs, so a full pipe can never stall it. On a thread of its own: the
+        // caller blocks until it's done, and callers running many at once (a check of every
+        // worktree) can fill Dispatch's pool, where a reader would wait for a free thread forever.
         nonisolated(unsafe) var data = Data()
         let reading = DispatchGroup()
         reading.enter()
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             data = pipe.fileHandleForReading.readDataToEndOfFile()
             reading.leave()
         }

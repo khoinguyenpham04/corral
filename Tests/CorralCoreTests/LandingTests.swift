@@ -5,7 +5,7 @@ import Testing
 /// Whether a worktree's commit is in the default branch, asked of real git in a temporary folder.
 /// One at a time: every test waiting on git at once can take all of Swift's threads, leaving
 /// none to read git's output.
-@Suite(.serialized) struct LandingTests {
+struct LandingTests {
     @discardableResult
     func git(_ arguments: [String]) throws -> String {
         let path = try #require(Subprocess.git)

@@ -41,11 +41,7 @@ enum LandingCheck {
     /// The installed git, with core.fsmonitor off so no file-watching daemon starts.
     static let git: Run = { repoPath, arguments, environment in
         guard let git = Subprocess.git else { return nil }
-        let command = ["-C", repoPath, "-c", "core.fsmonitor=false"] + arguments
-        // Subprocess keeps git's repository variables out, so these go through env.
-        if environment.isEmpty { return Subprocess.runStatus(git, command, timeout: 30) }
-        let variables = environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        return Subprocess.runStatus("/usr/bin/env", variables + [git] + command, timeout: 30)
+        return Subprocess.runStatus(git, ["-C", repoPath, "-c", "core.fsmonitor=false"] + arguments, environment: environment, timeout: 30)
     }
 
     /// A branch a worktree's commit is compared with.
