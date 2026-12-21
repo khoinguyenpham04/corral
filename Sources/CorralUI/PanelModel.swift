@@ -93,10 +93,18 @@ public final class PanelModel {
     public var activity: [ActivityEntry] = []
     /// Linked worktrees with nothing running in them, and what moving each to the Trash
     /// frees. Nil until Corral has looked for them.
-    public var disk: DiskReport?
+    public var disk: DiskReport? {
+        didSet { forgetUnchecked() }
+    }
     /// Worktrees going to the Trash right now. Their rows say so and offer nothing to click.
     public var trashing: Set<String> = []
-    public var showsAllWorktrees = false
+    /// Ready worktrees the user unchecked, by path: Clean Up leaves them where they are. One
+    /// that leaves Ready is forgotten, so it comes back checked.
+    public var unchecked: Set<String> = []
+    /// Disk sections showing all their rows instead of the first few.
+    public var showsAllIn: Set<Tier> = []
+    /// Disk sections folded down to their header. Keeping starts folded.
+    public var foldedTiers: Set<Tier> = [.keep]
     /// Free space on the home disk, for the heads-up when it's nearly full.
     public var volume: VolumeSpace?
     /// "Later" on that heads-up hides it until then.
@@ -166,10 +174,26 @@ public final class PanelModel {
         return !leaked.isEmpty && leaked.count == checkout.groups.count ? leaked : []
     }
 
-    /// Idle worktrees the Disk tab can move to the Trash right now.
-    public var trashable: [IdleWorktree] {
+    /// What Clean Up moves: the Ready worktrees still checked, minus any already on their way.
+    public var cleanUp: [IdleWorktree] {
         guard canAct, let disk else { return [] }
-        return disk.safe.filter { !trashing.contains($0.id) }
+        return disk.ready(now: now).filter { !unchecked.contains($0.id) && !trashing.contains($0.id) }
+    }
+
+    public func isChecked(_ item: IdleWorktree) -> Bool { !unchecked.contains(item.id) }
+
+    /// Puts a Ready worktree in Clean Up, or leaves it out.
+    public func setChecked(_ item: IdleWorktree, _ checked: Bool) {
+        disarm()
+        if checked { unchecked.remove(item.id) } else { unchecked.insert(item.id) }
+    }
+
+    /// Unchecking lasts only while a worktree is Ready.
+    private func forgetUnchecked() {
+        guard !unchecked.isEmpty else { return }
+        let ready = Set(disk?.ready(now: now).map(\.id) ?? [])
+        let kept = unchecked.intersection(ready)
+        if kept != unchecked { unchecked = kept }
     }
 
     /// Switches tabs on the panel's spring, from the tabs or ⌘1 and ⌘2.
