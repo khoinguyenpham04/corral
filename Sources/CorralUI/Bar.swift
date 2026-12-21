@@ -80,16 +80,26 @@ enum Bars {
         }
     }
 
-    /// Safe ones in ink, each a little lighter than the one before; ones holding work in mango hatch.
-    static func disk(_ report: DiskReport, palette: Palette) -> [BarGroup] {
+    /// The Disk tab's sections, in its order: Ready in ink, each a little lighter than the one
+    /// before; Review in ink hatch; Keeping in mango hatch.
+    static func disk(_ report: DiskReport, now: Date, palette: Palette) -> [BarGroup] {
         let measured = report.worktrees.filter { ($0.usage?.freeable ?? 0) > 0 }
-        let safe = measured.filter(\.canTrash).enumerated().map { index, item in
+        let ready = measured.filter { $0.tier(now: now) == .ready }.enumerated().map { index, item in
             piece(item, .solid(palette.text.opacity(max(0.3, 0.9 - Double(index) * 0.08))))
         }
-        let held = measured.filter { !$0.holds.isEmpty }.map { piece($0, .hatch(palette.mango)) }
-        let unchecked = measured.filter { !$0.canTrash && $0.holds.isEmpty }.map { piece($0, .solid(palette.graphite)) }
-        return [BarGroup(id: "safe", pieces: safe), BarGroup(id: "held", pieces: held), BarGroup(id: "unchecked", pieces: unchecked)]
+        let review = measured.filter { $0.tier(now: now) == .review }.map { piece($0, diskFill(.review, palette)) }
+        let keep = measured.filter { $0.tier(now: now) == .keep }.map { piece($0, diskFill(.keep, palette)) }
+        return [BarGroup(id: "ready", pieces: ready), BarGroup(id: "review", pieces: review), BarGroup(id: "keep", pieces: keep)]
             .filter { !$0.pieces.isEmpty }
+    }
+
+    /// A section's colour in the bar and its legend.
+    static func diskFill(_ tier: Tier, _ palette: Palette) -> BarPiece.Fill {
+        switch tier {
+        case .ready: .solid(palette.text.opacity(0.85))
+        case .review: .hatch(palette.text2)
+        case .keep: .hatch(palette.mango)
+        }
     }
 
     private static func piece(_ item: IdleWorktree, _ fill: BarPiece.Fill) -> BarPiece {

@@ -149,14 +149,16 @@ MainActor.assumeIsolated {
     }
     render("panel-disk-armed", scheme: .dark) { model in
         model.tab = .disk
-        model.trashing = [model.disk!.worktrees[2].id]
-        model.arm("trash-all:" + model.trashable.map(\.id).sorted().joined(separator: ","))
+        let ready = model.disk!.ready(now: now)
+        model.unchecked = [ready.first { $0.worktree.name == "playground-toolbar" }!.id]
+        model.trashing = [ready.first { $0.worktree.name == "comments-page-header" }!.id]
+        model.arm("trash-all:" + model.cleanUp.map(\.id).sorted().joined(separator: ","))
     }
     render("panel-disk-toast", scheme: .dark) { model in
         model.tab = .disk
-        model.disk!.worktrees.removeAll { $0.canTrash }
+        model.disk!.worktrees.removeAll { $0.tier(now: now) == .ready }
         model.toast = Toast(
-            message: "Moved 7 worktrees to the Trash", detail: "Empty the Trash to free 6.2 GB · branches stay",
+            message: "Moved 7 worktrees to the Trash", detail: "Saved 14 changes to git · branches stay",
             action: .putBack([]), actionTitle: "Undo"
         )
     }
@@ -165,13 +167,15 @@ MainActor.assumeIsolated {
     }
     render("panel-disk-light", scheme: .light) { model in
         model.tab = .disk
-        model.showsAllWorktrees = true
+        model.showsAllIn = Set(Tier.allCases)
+        model.foldedTiers = []
     }
     render("panel-disk-measuring", scheme: .dark) { model in
         model.tab = .disk
         var report = model.disk!
         for index in 5..<report.worktrees.count { report.worktrees[index].usage = nil }
-        report.progress = DiskReport.Progress(done: 5, total: 11)
+        report.progress = DiskReport.Progress(done: 5, total: report.worktrees.count)
+        model.foldedTiers = []
         model.disk = report
     }
     // More than fits on a line: the least important pieces drop out whole.
@@ -200,6 +204,11 @@ MainActor.assumeIsolated {
     }
     render("panel-pressure", scheme: .dark) { model in
         model.snapshot.system.pressure = .warning
+    }
+    // Read-only sticks in the defaults, so these come last.
+    render("panel-disk-read-only", scheme: .light) { model in
+        model.tab = .disk
+        model.settings.readOnly = true
     }
     render("panel-read-only", scheme: .dark) { model in
         model.settings.readOnly = true

@@ -527,6 +527,8 @@ struct MoreLink: View {
     @Environment(\.palette) private var palette
     let title: String
     let open: Bool
+    /// Lines it up with the rows' titles.
+    var leading: CGFloat = 24
     let action: () -> Void
     @State private var hovering = false
 
@@ -543,7 +545,7 @@ struct MoreLink: View {
             .font(Typeface.status)
             .foregroundStyle(hovering ? palette.text2 : palette.text3)
             .padding(.vertical, 5)
-            .padding(.leading, 24)
+            .padding(.leading, leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }

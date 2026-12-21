@@ -280,7 +280,7 @@ struct HeaderView: View {
                 )
                 .transition(.opacity)
             } else {
-                SplitBar(groups: model.disk.map { Bars.disk($0, palette: palette) } ?? [], scale: 0, reveal: sweep)
+                SplitBar(groups: model.disk.map { Bars.disk($0, now: model.now, palette: palette) } ?? [], scale: 0, reveal: sweep)
                     .transition(.opacity)
             }
         }
@@ -295,11 +295,10 @@ struct HeaderView: View {
                 })
                 .transition(.opacity)
             } else {
-                let worktrees = model.disk?.worktrees ?? []
-                BarLegend(items: [
-                    worktrees.contains(where: \.canTrash) ? BarLegend.Item(label: "Safe to remove", fill: .solid(palette.text.opacity(0.85))) : nil,
-                    worktrees.contains { !$0.holds.isEmpty } ? BarLegend.Item(label: "Has work in it", fill: .hatch(palette.mango)) : nil,
-                ].compactMap { $0 })
+                let tiers = Set((model.disk?.worktrees ?? []).filter { ($0.usage?.freeable ?? 0) > 0 }.map { $0.tier(now: model.now) })
+                BarLegend(items: Tier.allCases.filter(tiers.contains).map {
+                    BarLegend.Item(label: DiskSection.label($0), fill: Bars.diskFill($0, palette))
+                })
                 .transition(.opacity)
             }
         }
@@ -483,35 +482,46 @@ struct MemoryControls: View {
     }
 }
 
-/// Move the idle worktrees that are safe to remove to the Trash, in two clicks.
+/// Clean Up: moves the checked Ready worktrees to the Trash, in two clicks.
 struct DiskControls: View {
     let model: PanelModel
 
     var body: some View {
-        let safe = model.trashable
+        let cleanUp = model.cleanUp
+        let ready = model.disk?.ready(now: model.now).filter { !model.trashing.contains($0.id) } ?? []
         HStack(spacing: 8) {
             if let progress = model.disk?.progress {
                 Quiet(text: "Measuring \(progress.done) of \(progress.total)…")
-            } else if !safe.isEmpty {
+            } else if !cleanUp.isEmpty {
                 Quiet(text: "Branches always stay")
+            } else if model.canAct, !ready.isEmpty {
+                Quiet(text: "Nothing checked")
+            } else if model.canAct, model.disk?.worktrees.isEmpty == false, model.trashing.isEmpty {
+                Quiet(text: "Nothing ready to clean up")
+                    .help("Worktrees land in Ready once their work is in the default branch and nobody has edited them for a day.")
             }
             Spacer(minLength: 0)
             if !model.canAct {
                 ReadOnlyLabel()
-            } else if !safe.isEmpty {
+            } else if !cleanUp.isEmpty {
+                let count = cleanUp.count
+                let saves = cleanUp.reduce(0) { $0 + $1.saves }
+                let them = count == 1 ? "it" : "them"
                 TwoClickCapsule(
-                    id: "trash-all:" + safe.map(\.id).sorted().joined(separator: ","), model: model,
-                    title: "Move \(safe.count) to Trash", armedTitle: "Move \(safe.count) now", amount: DiskReport.freeable(safe),
-                    help: "Nothing uncommitted, no commits off a branch, nothing running. Corral checks each again right before moving it, and Undo puts them back.",
-                    armedHelp: "Click again to move \(safe.count == 1 ? "it" : "them") to the Trash. Branches stay; files git ignores, like .env, go along."
+                    id: "trash-all:" + cleanUp.map(\.id).sorted().joined(separator: ","), model: model,
+                    title: "Clean up \(count)", armedTitle: "Move \(count) to Trash", amount: DiskReport.freeable(cleanUp),
+                    help: "Moves the \(count == 1 ? "checked worktree" : "\(count) checked worktrees") to the Trash: \(count == 1 ? "its" : "their") work is in the default branch and nobody has edited \(them) for a day."
+                        + (saves > 0 ? " \(saves == 1 ? "1 uncommitted change is" : "\(saves) uncommitted changes are") saved to git first; git stash apply brings them back." : "")
+                        + " Branches stay. Corral checks each again right before moving it, and Undo puts \(them) back.",
+                    armedHelp: "Click again to move \(them) to the Trash. Branches stay\(saves > 0 ? ", uncommitted changes are saved to git first," : "") and files git ignores, like .env, go along."
                 ) {
-                    model.actions.trash(safe)
+                    model.actions.trash(cleanUp)
                 }
                 .transition(.opacity)
             }
             MoreMenu(model: model)
         }
-        .animation(Motion.swap, value: safe.map(\.id))
+        .animation(Motion.swap, value: cleanUp.map(\.id))
     }
 }
 
