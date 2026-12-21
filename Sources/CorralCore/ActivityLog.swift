@@ -31,6 +31,18 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         public var command: String
     }
 
+    /// A worktree's uncommitted changes, saved to git before it moved to the Trash.
+    public struct Saved: Codable, Sendable, Hashable {
+        public var changes: Int
+        /// `refs/corral/saved/...`; `git stash apply` on it brings the changes back.
+        public var ref: String
+
+        public init(changes: Int, ref: String) {
+            self.changes = changes
+            self.ref = ref
+        }
+    }
+
     public var id: UUID
     public var date: Date
     public var action: Action
@@ -40,10 +52,12 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
     /// What it freed: memory for stops and hibernates, disk for a worktree moved to the Trash.
     public var memory: UInt64
     public var processes: [Process]
+    /// For a worktree moved to the Trash, the changes saved to git first.
+    public var saved: Saved?
 
     public init(
         id: UUID = UUID(), date: Date = Date(), action: Action, source: Source, title: String, checkout: String?,
-        memory: UInt64, processes: [Process] = []
+        memory: UInt64, processes: [Process] = [], saved: Saved? = nil
     ) {
         self.id = id
         self.date = date
@@ -53,6 +67,29 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         self.checkout = checkout
         self.memory = memory
         self.processes = processes
+        self.saved = saved
+    }
+
+    enum CodingKeys: String, CodingKey { case id, date, action, source, title, checkout, memory, processes, saved }
+
+    /// Entries written before `saved` existed, or by a Corral that wrote it differently, still
+    /// read: a `saved` that doesn't decode is left out rather than costing the whole entry.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        date = try container.decode(Date.self, forKey: .date)
+        action = try container.decode(Action.self, forKey: .action)
+        source = try container.decode(Source.self, forKey: .source)
+        title = try container.decode(String.self, forKey: .title)
+        checkout = try container.decodeIfPresent(String.self, forKey: .checkout)
+        memory = try container.decode(UInt64.self, forKey: .memory)
+        processes = try container.decode([Process].self, forKey: .processes)
+        saved = try? container.decodeIfPresent(Saved.self, forKey: .saved)
+    }
+
+    /// "saved 3 changes to refs/corral/saved/x", for the log and the panel's Activity.
+    public var savedSummary: String? {
+        saved.map { "saved \($0.changes == 1 ? "1 change" : "\($0.changes) changes") to \($0.ref)" }
     }
 
     public init(_ action: Action, _ group: ProcessGroup, checkout: String?, source: Source, date: Date = Date()) {
@@ -67,7 +104,10 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     public init(_ action: Action, _ worktree: TrashedWorktree, source: Source, date: Date = Date()) {
-        self.init(date: date, action: action, source: source, title: worktree.name, checkout: worktree.repoName, memory: worktree.freeable)
+        let saved = action == .trashed ? worktree.saved.map { Saved(changes: worktree.savedChanges ?? 0, ref: $0) } : nil
+        self.init(
+            date: date, action: action, source: source, title: worktree.name, checkout: worktree.repoName, memory: worktree.freeable, saved: saved
+        )
     }
 }
 

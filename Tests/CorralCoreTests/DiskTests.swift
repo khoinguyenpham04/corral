@@ -622,6 +622,9 @@ struct WorktreeTrashTests {
         #expect(trashed.saved == "refs/corral/saved/iframe-block-20261221-120000")
         #expect(trashed.savedChanges == 3)
         #expect(store.trashed.first?.saved == trashed.saved)
+        let entry = ActivityEntry(.trashed, trashed, source: .panel)
+        #expect(entry.savedSummary == "saved 3 changes to refs/corral/saved/iframe-block-20261221-120000")
+        #expect(ActivityEntry(.restored, trashed, source: .panel).saved == nil)
         // Nothing to save, nothing recorded.
         let other = try Sandbox()
         let (clean, cleanStore) = try setUp(other)

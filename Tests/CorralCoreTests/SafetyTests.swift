@@ -35,6 +35,27 @@ struct ActivityLogTests {
         #expect(log.recent(limit: 1).first?.title == "Fix login")
     }
 
+    /// A worktree's saved changes are written down with it; entries from before, or with a
+    /// `saved` that doesn't read, still load.
+    @Test func recordsSavedChanges() throws {
+        let sandbox = try Sandbox()
+        let url = URL(fileURLWithPath: sandbox.root + "/Corral/activity.jsonl")
+        let log = ActivityLog(url: url)
+        var saved = entry("iframe-block", .trashed)
+        saved.saved = ActivityEntry.Saved(changes: 1, ref: "refs/corral/saved/iframe-block-20261221-120000")
+        log.append([saved])
+        let handle = try FileHandle(forWritingTo: url)
+        handle.seekToEndOfFile()
+        let id = UUID().uuidString
+        handle.write(Data("{\"action\":\"trashed\",\"checkout\":\"meadow\",\"date\":1800000060,\"id\":\"\(id)\",\"memory\":1,\"processes\":[],\"saved\":\"odd\",\"source\":\"panel\",\"title\":\"old\"}\n".utf8))
+        try handle.close()
+        log.append([entry("astro dev :4461", at: 120)])
+        let recent = log.recent()
+        #expect(recent.map(\.title) == ["astro dev :4461", "old", "iframe-block"])
+        #expect(recent[0].saved == nil && recent[1].saved == nil)
+        #expect(recent[2].savedSummary == "saved 1 change to refs/corral/saved/iframe-block-20261221-120000")
+    }
+
     @Test func survivesAHalfWrittenLine() throws {
         let sandbox = try Sandbox()
         let url = URL(fileURLWithPath: sandbox.root + "/Corral/activity.jsonl")
