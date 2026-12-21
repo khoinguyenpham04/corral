@@ -180,12 +180,19 @@ public struct GitState: Codable, Sendable, Hashable {
     public var unsavedCommits: Int?
     /// The first few changed paths, relative to the worktree, so a row can say what saving keeps.
     public var changedFiles: [String]?
+    /// What its new files that git doesn't ignore take, which saving copies into the repository.
+    public var untrackedBytes: UInt64?
     public var checkedAt: Date
 
-    public init(changes: Int?, unsavedCommits: Int?, changedFiles: [String]? = nil, checkedAt: Date) {
+    /// The most new files Corral copies into a repository to save a worktree: past that, saving
+    /// would take back much of what moving it frees.
+    public static let saveLimit: UInt64 = 100 << 20
+
+    public init(changes: Int?, unsavedCommits: Int?, changedFiles: [String]? = nil, untrackedBytes: UInt64? = nil, checkedAt: Date) {
         self.changes = changes
         self.unsavedCommits = unsavedCommits
         self.changedFiles = changedFiles
+        self.untrackedBytes = untrackedBytes
         self.checkedAt = checkedAt
     }
 
@@ -205,15 +212,28 @@ enum WorktreeGit {
         let files = run(path, ["ls-files", "-v", "-z"])
         var changes: Int?
         var changed: [String]?
+        var untracked: UInt64?
         if let status, let files {
             let paths = changedPaths(inPorcelain: status)
             changes = paths.count + hiddenEdits(inLsFiles: files, root: path)
             changed = Array(paths.prefix(20))
+            // Saving copies new files into the repository, so how much they take decides whether it can.
+            let hasNew = status.split(separator: "\0").contains { $0.hasPrefix("??") }
+            untracked = hasNew ? run(path, ["ls-files", "--others", "--exclude-standard", "-z"]).map { bytes(ofFiles: $0, root: path) } : 0
         }
         return GitState(
             changes: changes, unsavedCommits: unsavedCommits(at: ["-C", path], repoPath: worktree.repoPath, git: git), changedFiles: changed,
-            checkedAt: now
+            untrackedBytes: untracked, checkedAt: now
         )
+    }
+
+    /// What the files in `git ls-files -z` output take, by their sizes; symlinks count as links.
+    static func bytes(ofFiles output: String, root: String) -> UInt64 {
+        output.split(separator: "\0").reduce(0) { total, file in
+            var status = stat()
+            guard lstat(root + "/" + file, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return total }
+            return total + UInt64(max(0, status.st_size))
+        }
     }
 
     /// Commits only a worktree's entry keeps: its HEAD, everything HEAD's log still has (a
@@ -317,6 +337,8 @@ public enum Hold: Codable, Sendable, Hashable {
     case unreadable
     /// It's on a disk that doesn't keep file IDs, so Corral couldn't find it again in the Trash.
     case untrackable
+    /// Its new files that git doesn't ignore take more than Corral will copy into git to save them.
+    case tooBigToSave(UInt64)
 
     /// Uncommitted changes don't keep a worktree: they're saved to git, under refs/corral/saved,
     /// right before it moves. Everything else does.
@@ -340,6 +362,7 @@ public enum Hold: Codable, Sendable, Hashable {
         case .unchecked: "Unchecked"
         case .unreadable: "Can't read all"
         case .untrackable: "Other disk"
+        case .tooBigToSave: "Big new files"
         }
     }
 
@@ -357,6 +380,7 @@ public enum Hold: Codable, Sendable, Hashable {
         case .unchecked: "Git didn't answer"
         case .unreadable: "Some folders can't be read"
         case .untrackable: "On a disk Corral can't track"
+        case let .tooBigToSave(bytes): "\(Format.bytes(bytes)) of new files"
         }
     }
 
@@ -374,6 +398,8 @@ public enum Hold: Codable, Sendable, Hashable {
         case .unchecked: "Git didn't answer, so Corral can't tell whether it holds unsaved work."
         case .unreadable: "Corral can't read every folder inside it, so it can't tell what else would go with it."
         case .untrackable: "Its disk doesn't keep file IDs, so Corral couldn't find it in the Trash to put it back."
+        case let .tooBigToSave(bytes):
+            "It has \(Format.bytes(bytes)) of new files git doesn't track or ignore. Saving them to git would take back much of what moving it frees: commit, ignore or delete them first."
         }
     }
 }
@@ -526,6 +552,7 @@ public enum IdleWorktrees {
             if !git.answered { holds.append(.unchecked) }
             if let changes = git.changes, changes > 0 { holds.append(.changes(changes)) }
             if let commits = git.unsavedCommits, commits > 0 { holds.append(.unsavedCommits(commits)) }
+            if let bytes = git.untrackedBytes, bytes > GitState.saveLimit { holds.append(.tooBigToSave(bytes)) }
         }
         // Git's file-watching daemon quits by itself when its worktree goes.
         if let process = processes.first(where: { ($0.cwd.map { Paths.contains(worktree.path, $0) } ?? false) && !$0.args.contains("fsmonitor--daemon") }) {

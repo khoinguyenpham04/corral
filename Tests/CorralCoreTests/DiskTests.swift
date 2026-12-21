@@ -333,6 +333,22 @@ struct IdleReportTests {
         #expect(report.freeable == 5020 << 20)
     }
 
+    /// Saving copies new files into the repository, so a worktree with more of them than
+    /// Corral will copy stays, while one with a few small ones goes.
+    @Test func bigNewFilesKeepAWorktree() {
+        var small = measured(500, changes: 2)
+        small.git.untrackedBytes = 3 << 20
+        var big = measured(400, changes: 2)
+        big.git.untrackedBytes = GitState.saveLimit + 1
+        let report = IdleWorktrees.report(
+            [worktree("small"), worktree("big")], measured: ["/w/small": small, "/w/big": big], running: [], processes: [], hibernated: []
+        )
+        let byName = Dictionary(uniqueKeysWithValues: report.worktrees.map { ($0.worktree.name, $0) })
+        #expect(byName["small"]?.canTrash == true)
+        #expect(byName["big"]?.holds == [.changes(2), .tooBigToSave(GitState.saveLimit + 1)])
+        #expect(byName["big"]?.canTrash == false)
+    }
+
     /// Corral's own git commands, and what they start, work inside the worktrees they check.
     @Test func corralsOwnCommandsDontCount() {
         let git = ProcessRecord(pid: 900_001, ppid: getpid(), path: "/usr/bin/git", cwd: "/w/clean")
