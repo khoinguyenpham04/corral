@@ -515,15 +515,15 @@ struct DiskControls: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if !model.canAct {
+            if let progress = model.cleaning {
+                cleaning(progress)
+            } else if let review = model.review {
+                reviewing(review)
+            } else if !model.canAct {
                 if let progress = model.disk?.progress { Quiet(text: "Measuring \(progress.done) of \(progress.total)…") }
                 Spacer(minLength: 0)
                 ReadOnlyLabel(managed: model.settings.readOnlyIsManaged)
                 MoreMenu(model: model)
-            } else if let progress = model.cleaning {
-                cleaning(progress)
-            } else if let review = model.review {
-                reviewing(review)
             } else {
                 choosing
                 MoreMenu(model: model)
@@ -561,21 +561,26 @@ struct DiskControls: View {
     }
 
     @ViewBuilder private func reviewing(_ review: CleanUpReview) -> some View {
-        Button("Cancel") { model.actions.cancelReview() }
+        let isOver = review.staying.count == review.rows.count
+        Button(isOver ? "Done" : "Cancel") { model.actions.cancelReview() }
             .buttonStyle(CapsuleStyle(kind: .quiet))
             .help("Back to the list · Esc")
             .keyRing(model.stop == .secondary, radius: 14)
         Spacer(minLength: 0)
         let count = review.wanted.count
-        Button {
-            model.confirmReview()
-        } label: {
-            CapsuleLabel(title: review.isChecking ? "Checking \(review.checked) of \(review.rows.count)…" : count == 0 ? "Nothing to move" : count == 1 ? "Move to Trash" : "Move \(count.formatted()) to Trash")
+        if !model.canAct {
+            ReadOnlyLabel(managed: model.settings.readOnlyIsManaged)
+        } else if !isOver {
+            Button {
+                model.confirmReview()
+            } label: {
+                CapsuleLabel(title: review.isChecking ? "Checking \(review.checked) of \(review.rows.count)…" : count == 0 ? "Nothing to move" : count == 1 ? "Move to Trash" : "Move \(count.formatted()) to Trash")
+            }
+            .buttonStyle(CapsuleStyle(kind: .fill))
+            .disabled(!review.isReady)
+            .help(review.isReady ? "Undo, or Recently cleaned up, brings \(count == 1 ? "it" : "them") back." : review.isChecking ? "Ready once Corral has looked inside each one" : "")
+            .keyRing(model.stop == .primary, radius: 14)
         }
-        .buttonStyle(CapsuleStyle(kind: .fill))
-        .disabled(!review.isReady)
-        .help(review.isReady ? "Undo, or Recently cleaned up, brings \(count == 1 ? "it" : "them") back." : review.isChecking ? "Ready once Corral has looked inside each one" : "")
-        .keyRing(model.stop == .primary, radius: 14)
     }
 
     @ViewBuilder private func cleaning(_ progress: DiskReport.Progress) -> some View {

@@ -122,6 +122,7 @@ public enum WorktreeTrash {
     static let keptReason = "Kept by Corral: it holds work found nowhere else, commits no branch has or changes staged in it. Save that work, then remove this entry with git worktree remove --force --force."
     static let unreadableReason = "Corral couldn't work out everything in it that needs a copy, so it stayed."
     static let saveFailedReason = "Corral couldn't save a copy of what's in it, so it stayed."
+    static let changedReason = "There's new work in it since you looked, so it stayed. Review it again."
     static let writtenReason = "Something changed in it while it was moving and Corral couldn't save that, so it's back where it was."
 
     /// Whether an entry's lock is one of Corral's.
@@ -165,8 +166,9 @@ public enum WorktreeTrash {
         public var problem: String?
         /// Other checkouts inside it, once every folder in it has been looked through.
         var nested: [String]?
-        /// The folder this is about, whatever is at its path later.
+        /// The folder this is about, whatever is at its path later, and the commit it was on.
         var identity: FolderIdentity?
+        var commit: String?
 
         public var id: String { item.id }
 
@@ -195,6 +197,7 @@ public enum WorktreeTrash {
         var checked = Checked(item: look.item, plan: look.contents?.plan ?? SavePlan(), problem: look.problem)
         checked.nested = look.nested
         checked.identity = look.identity
+        checked.commit = look.commit
         return checked
     }
 
@@ -266,6 +269,8 @@ public enum WorktreeTrash {
         usage.incomplete = nil
         look.item.worktree = worktree
         look.item.git = git
+        // What was known about its commits is about the commit it was on.
+        if let git, git.head != item.git?.head { look.item.landing = nil }
         look.item.holds = IdleWorktrees.holds(worktree, usage: usage, git: git, processes: processes, hibernated: hibernated, running: running)
         // Uncommitted changes get a copy; anything else keeps it.
         if let hold = look.item.holds.first(where: { !$0.isSaveable }) {
@@ -281,7 +286,8 @@ public enum WorktreeTrash {
     }
 
     /// Cleans up one worktree: asks git again, saves a copy of what's in it, moves it to the
-    /// Trash, then looks once more for anything written meanwhile and saves that too.
+    /// Trash, then looks once more for anything written meanwhile and saves that too. One that
+    /// has work in it `checked` doesn't know of stays.
     /// `processes` and `running` are what's running right now. `changed` says whether files in it
     /// changed since `check`, or that nobody was watching.
     public static func clean(
@@ -334,6 +340,8 @@ public enum WorktreeTrash {
             guard look.problem == nil, let contents = look.contents, let commit = look.commit, let identity = look.identity,
                   let pointer = try? String(contentsOfFile: gitFile, encoding: .utf8)
             else { return keep(look.problem ?? "Corral couldn't check it.") }
+            // Nobody has agreed to what came after the review.
+            if let before = checked.commit, before != commit || !checked.plan.covers(contents.plan) { return keep(changedReason) }
 
             // The copy first, before anything else changes, so nothing in it is lost whatever
             // happens next.

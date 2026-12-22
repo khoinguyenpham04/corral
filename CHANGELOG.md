@@ -5,10 +5,10 @@
 Clean up many worktrees at once, see what's in them first, and get any of them back.
 
 - **Ready, Review and Keeping.** The Disk tab sorts idle worktrees by whether they're finished. Ready ones have every commit in the main branch, squash and rebase merges included, nothing uncommitted but files tools leave behind, and no edits for a day. Anything else Corral could move is under Review with the reason, and starts unchecked. Keeping ones hold something Corral won't move.
-- **See what's in them first.** Clean up opens a page that lists every worktree you picked, with its size and the work in it. Corral looks at each one again while you read, and says so when one has to stay.
+- **See what's in them first.** Review opens a page that lists every worktree you picked, with its size, the work in it and what Corral saves first. Corral looks at each one again while you read, and says why when one has to stay. One that has new work in it by the time it's its turn stays too.
 - **Your work is copied before a worktree moves.** Changed and new files, what's staged, and ignored files up to 5 MB, like `.env`, go to a folder of Corral's own, outside the repository. They used to go to the Trash with the worktree. If something can't be copied, the worktree stays.
 - **Recently cleaned up.** Put a worktree back from the Trash, or make it again from its copy after the Trash is emptied: branch, files and staged changes. `corral saved` and `corral restore` do the same.
-- **Made for a lot of worktrees.** Search, sort, and check a repository at a time. Your choices stay as you left them.
+- **Made for a lot of worktrees.** Search, sort, and check a repository at a time. Your choices are remembered, until there's new work in a worktree you'd checked.
 - **Named by their session.** Rows show the title of the Claude Code session that worked in the worktree instead of a generated folder name.
 - **Always current.** Corral hears changes in idle worktrees, commits and new worktrees included, and checks that it's still hearing them. A worktree that has just changed is never Ready until Corral has looked at it again.
 - `corral disk` sorts the same way and asks git each time.

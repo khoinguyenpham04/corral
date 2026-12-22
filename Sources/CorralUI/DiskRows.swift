@@ -202,9 +202,10 @@ struct DiskSectionHeader: View {
 
     /// "24", or "3 of 24" when only some are checked.
     private func countText(_ state: CheckState) -> String {
-        guard state == .mixed else { return section.count.formatted() }
-        let on = section.items.count { model.isChecked($0, in: section.id) }
-        return "\(on.formatted()) of \(section.count.formatted())"
+        guard state != .off else { return section.count.formatted() }
+        // One on its way to the Trash isn't in the next clean-up.
+        let on = section.items.count { model.isChecked($0, in: section.id) && !model.trashing.contains($0.id) }
+        return on == section.count ? on.formatted() : "\(on.formatted()) of \(section.count.formatted())"
     }
 }
 
@@ -304,7 +305,7 @@ struct DiskRow: View {
             }
             HStack(spacing: 9) {
                 if let button, hovering || armed || focused {
-                    RowActionButton(button: button, armed: armed, focused: focused && model.onButton) { model.pressButton(of: item) }
+                    RowActionButton(button: button, isStale: item.isStale, armed: armed, focused: focused && model.onButton) { model.pressButton(of: item) }
                         .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
                 }
                 Text(item.usage.map { Format.bytes($0.freeable) } ?? "—")
@@ -343,10 +344,10 @@ struct DiskRow: View {
         }
         .keyRing(focused && !model.onButton, radius: 12)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.worktree.label)
-        .accessibilityValue(([checkable ? (checked ? "checked" : "unchecked") : nil] + status + [item.usage.map { Format.bytes($0.freeable) }])
-            .compactMap { $0 }.joined(separator: ", "))
-        .accessibilityAddTraits(checkable ? [.isButton, .isToggle] : [])
+        .spoken(
+            item.worktree.label, ([checkable ? (checked ? "checked" : "unchecked") : nil] + status + [item.usage.map { Format.bytes($0.freeable) }])
+                .compactMap { $0 }.joined(separator: ", "), isToggle: checkable
+        )
         .accessibilityAction { if checkable { model.setChecked([item], !checked) } }
         .accessibilityActions {
             if button != nil { Button("Move to Trash…") { model.actions.review([item]) } }
@@ -452,6 +453,7 @@ struct StatusText: View {
 /// "Trash", then a coral "Trash?"; or "Review…" for a worktree with something to go over.
 struct RowActionButton: View {
     let button: RowButton
+    let isStale: Bool
     let armed: Bool
     let focused: Bool
     let press: () -> Void
@@ -461,7 +463,7 @@ struct RowActionButton: View {
             .buttonStyle(CapsuleStyle(kind: armed ? .fill : button == .review ? .quiet : .line, small: true))
             .fixedSize()
             .help(button == .review
-                ? "It has uncommitted files. See what Corral saves, then move it to the Trash."
+                ? (isStale ? "It may have changed. See what's in it now" : "It has uncommitted files. See what Corral saves") + ", then move it to the Trash."
                 : armed ? "Click again to move it to the Trash. Undo brings it back." : "Move it to the Trash, in two clicks")
             .keyRing(focused, radius: 12)
     }
@@ -517,8 +519,7 @@ struct SavedRow: View {
         .animation(Motion.swap, value: armed)
         .keyRing(focused, radius: 12)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(copy.label)
-        .accessibilityValue(status.joined(separator: ", "))
+        .spoken(copy.label, status.joined(separator: ", "))
         .accessibilityActions {
             if model.canAct, !returning { Button(verb) { model.actions.restore(copy) } }
             Button("Show saved files in Finder") { model.actions.revealSaved(copy) }
@@ -526,6 +527,16 @@ struct SavedRow: View {
             if model.canAct, !copy.isInTrash { Button(armed ? "Delete the saved copy for good" : "Delete saved copy…") { model.pressDelete(copy) } }
         }
         .id(DiskList.Entry.copy(copy).id)
+    }
+}
+
+extension View {
+    /// What VoiceOver says for a row. It reads a value only from something that can be changed,
+    /// so for the rest everything goes in the name.
+    func spoken(_ label: String, _ value: String, isToggle: Bool = false) -> some View {
+        accessibilityLabel(isToggle || value.isEmpty ? label : label + ", " + value)
+            .accessibilityValue(isToggle ? value : "")
+            .accessibilityAddTraits(isToggle ? [.isButton, .isToggle] : .isStaticText)
     }
 }
 

@@ -141,6 +141,7 @@ public final class PanelModel {
     public internal(set) var cleaning: DiskReport.Progress?
     /// Someone pressed Stop: the clean-up ends with the worktree it's on.
     public internal(set) var stopsCleaning = false
+    @ObservationIgnored var cleaningSince = Date.distantPast
     /// Worktrees going to the Trash right now. Their rows say so and offer nothing to click.
     public var trashing: Set<String> = []
     /// Worktrees coming back right now.

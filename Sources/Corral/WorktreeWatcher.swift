@@ -59,6 +59,7 @@ final class WorktreeWatcher {
     /// Worktrees are in the Trash: watch for one coming back with Finder's Put Back.
     private var hasTrashed = false
     private var settledAt = Date.distantPast
+    private var settling = false
 
     // Listening.
     private lazy var events = WorktreeEvents(
@@ -243,10 +244,14 @@ final class WorktreeWatcher {
     }
 
     private func settleTrash() {
+        // It waits for a move or a restore under way, which can take minutes.
+        guard !settling else { return }
+        settling = true
         settledAt = Date()
         let store = monitor.store
         Task {
             let (back, trashed) = await Background.run(.utility) { (WorktreeTrash.settle(store: store), store.load()?.trashed) }
+            settling = false
             if let trashed {
                 let paths = Set(trashed.map(\.path))
                 hasTrashed = !paths.isEmpty
@@ -433,6 +438,7 @@ final class WorktreeWatcher {
                 if let current = progress { progress = DiskReport.Progress(done: current.done + 1, total: current.total) }
                 publishSoon()
             }
+            await Background.run(.utility) { monitor.saveMeasured() }
             measuring = false
             progress = nil
             saveEvents()

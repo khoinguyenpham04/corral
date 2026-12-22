@@ -50,7 +50,7 @@ struct ReviewSummary: View {
                 line(DiskText.saves(review), palette.text2)
                 if let leftOut = DiskText.leftOut(review) { line(leftOut, palette.mangoText) }
                 if let staying = DiskText.staying(review) { line(staying, palette.mangoText) }
-                line(DiskText.stays(review), palette.text3)
+                if let stays = DiskText.stays(review) { line(stays, palette.text2) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -83,6 +83,8 @@ struct ReviewRow: View {
         let hasFiles = !cleaning && row.plan.map { !DiskText.files($0).isEmpty } ?? false
         let focused = model.stop == .list && model.cursor == row.id
         let status = parts
+        let spoken = ([checkable ? (row.included ? "checked" : "unchecked") : nil, row.stays.map { "stays: " + $0 }]
+            .compactMap { $0 } + (row.stays == nil ? status.map(\.0) : []) + [row.item.usage.map { Format.bytes($0.freeable) } ?? ""]).joined(separator: ", ")
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 WorktreeTitle(worktree: row.item.worktree).opacity(checkable && !row.included ? 0.6 : 1)
@@ -137,11 +139,8 @@ struct ReviewRow: View {
         }
         .keyRing(focused, radius: 12)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.item.worktree.label)
-        .accessibilityValue(([checkable ? (row.included ? "checked" : "unchecked") : nil, row.stays.map { "stays: " + $0 }]
-            .compactMap { $0 } + (row.stays == nil ? status.map(\.0) : []) + [row.item.usage.map { Format.bytes($0.freeable) } ?? ""]).joined(separator: ", "))
-        .accessibilityAddTraits(checkable ? [.isButton, .isToggle] : [])
-        .accessibilityAction { model.setIncluded(row, !row.included) }
+        .spoken(row.item.worktree.label, spoken, isToggle: checkable)
+        .accessibilityAction { if checkable { model.setIncluded(row, !row.included) } }
         .accessibilityActions {
             if hasFiles { Button(open ? "Hide its files" : "Show the files Corral saves") { model.toggleFiles(row.id) } }
         }
@@ -201,8 +200,7 @@ struct FileRow: View {
         .padding(.trailing, 34)
         .help(file.path)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(file.path)
-        .accessibilityValue([file.note, file.size].compactMap { $0 }.joined(separator: ", "))
+        .spoken(file.path, [file.note, file.size].compactMap { $0 }.joined(separator: ", "))
     }
 }
 

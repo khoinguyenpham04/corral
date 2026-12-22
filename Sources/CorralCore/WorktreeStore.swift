@@ -104,12 +104,17 @@ public final class WorktreeStore: @unchecked Sendable {
         return read ? value : nil
     }
 
-    public func save(_ path: String, _ entry: Measured) {
+    public func save(_ path: String, _ entry: Measured) { save([path: entry]) }
+
+    public func save(_ entries: [String: Measured]) {
+        guard !entries.isEmpty else { return }
         withState { state in
-            var entry = entry
-            // Git may have been asked again while its size was being measured.
-            if let known = state.measured[path]?.git, known.checkedAt > entry.git.checkedAt { entry.take(known) }
-            state.measured[path] = entry
+            for (path, entry) in entries {
+                var entry = entry
+                // Git may have been asked again while its size was being measured.
+                if let known = state.measured[path]?.git, known.checkedAt > entry.git.checkedAt { entry.take(known) }
+                state.measured[path] = entry
+            }
         }
     }
 
@@ -218,6 +223,10 @@ public final class WorktreeMonitor: @unchecked Sendable {
     private let home: String
     private let dotGit: String
     private let titles: WorktreeTitles
+    /// Measurements not written down yet, and when some last were.
+    private let lock = NSLock()
+    private var unsaved: [String: WorktreeStore.Measured] = [:]
+    private var savedAt = Date.distantPast
 
     public init(store: WorktreeStore = .shared, home: String = NSHomeDirectory(), dotGit: String = ".git") {
         self.store = store
@@ -291,14 +300,30 @@ public final class WorktreeMonitor: @unchecked Sendable {
     }
 
     /// Measures a worktree, asks git about it unless `git` already has the answer, and saves both.
+    /// The file holds every worktree, so while many are measured it's written every couple of
+    /// seconds rather than after each; call `saveMeasured` after the last.
     public func measure(
         _ worktree: LinkedWorktree, git: GitState? = nil, now: Date = Date(), isCancelled: () -> Bool = { false }
     ) -> WorktreeStore.Measured? {
         let signature = Self.signature(of: worktree)
         guard let usage = DiskScanner.measure(worktree.path, dotGit: dotGit, gitDirs: worktree.gitDirs, isCancelled: isCancelled) else { return nil }
         let entry = WorktreeStore.Measured(usage: usage, git: git ?? WorktreeGit.state(of: worktree, now: now), measuredAt: now, signature: signature)
-        store.save(worktree.path, entry)
+        let due = lock.withLock { () -> [String: WorktreeStore.Measured] in
+            unsaved[worktree.path] = entry
+            guard abs(savedAt.timeIntervalSinceNow) > 2 else { return [:] }
+            defer { (unsaved, savedAt) = ([:], Date()) }
+            return unsaved
+        }
+        store.save(due)
         return entry
+    }
+
+    /// Writes down what's been measured and isn't yet.
+    public func saveMeasured() {
+        store.save(lock.withLock {
+            defer { unsaved = [:] }
+            return unsaved
+        })
     }
 
     /// The report for `corral disk`, which hears of no changes between runs and so looks for
@@ -323,6 +348,7 @@ public final class WorktreeMonitor: @unchecked Sendable {
             }
             return entry
         }
+        saveMeasured()
         var asked = Set<String>()
         for (worktree, entry) in zip(outdated, entries) {
             guard let entry else { continue }

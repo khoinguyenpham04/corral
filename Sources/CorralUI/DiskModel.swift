@@ -70,14 +70,17 @@ extension PanelModel {
     public func setChecked(_ items: [IdleWorktree], _ checked: Bool) {
         disarm()
         var choices = settings.diskChoices
-        for item in items where !trashing.contains(item.id) { choices[item.id] = checked }
+        for item in items where !trashing.contains(item.id) {
+            // Checked is what a Ready one is anyway. Written down, it would stay checked with new work in it.
+            choices[item.id] = checked && item.tier(now: now) == .ready ? nil : DiskChoice(checked, item)
+        }
         if choices != settings.diskChoices { settings.diskChoices = choices }
     }
 
     func checkState(_ items: [IdleWorktree], in section: DiskList.SectionID) -> CheckState {
         let choices = settings.diskChoices
         let tier = tier(of: section) ?? .keep
-        return CheckState.of(items.map(\.id)) { choices[$0] ?? (tier == .ready) }
+        return CheckState.of(items.filter { !trashing.contains($0.id) }) { DiskChoices.isChecked($0, tier: tier, choices: choices) }
     }
 
     /// What Review opens with: every checked worktree, whatever the search is showing, minus
@@ -175,9 +178,10 @@ extension PanelModel {
     }
 
     /// The page turns from asking to doing: only the worktrees that are going stay on it.
-    public func startCleaning() {
+    public func startCleaning(at now: Date = Date()) {
         guard let going = review?.going else { return }
         stopsCleaning = false
+        cleaningSince = now
         cleaning = DiskReport.Progress(done: 0, total: going.count)
         withAnimation(Motion.layout) {
             review?.rows = going
@@ -203,14 +207,21 @@ extension PanelModel {
         }
     }
 
+    /// Back to the list. When several stayed, the page stays too and says why each did: a toast
+    /// has room for one.
     public func finishCleaning() {
         cleaning = nil
         stopsCleaning = false
-        closeReview()
+        guard let staying = review?.staying, staying.count > 1 else { return closeReview() }
+        withAnimation(Motion.layout) { review?.rows = staying }
+        if stop != nil { stop = .secondary }
     }
 
-    public func stopCleaning() {
-        if cleaning != nil { stopsCleaning = true }
+    /// Stop takes the place of the button that started it, so the second half of a double-click
+    /// or a double Return on that one doesn't count.
+    public func stopCleaning(at now: Date = Date()) {
+        guard cleaning != nil, now.timeIntervalSince(cleaningSince) >= CleanUpReview.deaf else { return }
+        stopsCleaning = true
     }
 }
 

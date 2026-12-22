@@ -81,6 +81,14 @@ public struct SavePlan: Codable, Sendable, Hashable {
         }
     }
 
+    /// Whether everything in a later plan that someone should know about is in this one: files
+    /// with work in them, and ones too big to copy. Another edit to a file it lists is no
+    /// surprise, and a new small ignored file is copied like the rest.
+    func covers(_ later: SavePlan) -> Bool {
+        func work(_ plan: SavePlan) -> Set<String> { Set(plan.files.filter { $0.kind != .ignored }.map(\.path) + plan.deleted) }
+        return work(later).isSubset(of: work(self)) && Set(later.leftOut.map(\.path)).isSubset(of: leftOut.map(\.path))
+    }
+
     /// What this plan would copy out of a worktree: nil when that can't be worked out in full,
     /// so it can't go.
     static func plan(for worktree: LinkedWorktree) -> SavePlan? {

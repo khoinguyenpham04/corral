@@ -188,11 +188,11 @@ func renderDisk() {
     both("toast-kept") { model in
         let moved = Set(named(model, "edit-reliability", "admin-dropdown-transition", "publish-preview").map(\.id))
         model.disk!.worktrees.removeAll { moved.contains($0.id) }
-        let said = DiskText.result(moved: moved.map { ($0, SavePlan(), nil) }, kept: [("comments-page-header", "zsh is working in it.")], asked: 4)
+        let said = DiskText.result(moved: moved.map { ($0, 0, nil) }, kept: [("comments-page-header", "zsh is working in it.")], asked: 4)
         model.toast = Toast(message: said.message, detail: said.detail, action: .putBack([]), actionTitle: "Undo")
     }
     both("toast-moved") { model in
-        let said = DiskText.result(moved: [("Make edits survive a reload", SavePlan(deleted: ["a", "b"]), "noah/edit-reliability")], kept: [], asked: 1)
+        let said = DiskText.result(moved: [("Make edits survive a reload", 2, "noah/edit-reliability")], kept: [], asked: 1)
         model.toast = Toast(message: said.message, detail: said.detail, action: .putBack([]), actionTitle: "Undo")
     }
     both("recent") { model in

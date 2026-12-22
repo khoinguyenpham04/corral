@@ -397,18 +397,33 @@ struct SavedCopyTests {
         #expect(try meadow.inside("symbolic-ref", "HEAD") == "refs/heads/feature\n")
     }
 
-    /// The review can be minutes old: what's saved is what's there when it goes.
+    /// The review can be minutes old: what's saved is what's there when it goes, and new work
+    /// nobody has looked at keeps it.
     @Test func savesWhatChangedSinceTheReview() throws {
         let meadow = try Meadow()
         try meadow.write("notes.txt", "first")
         let checked = try WorktreeTrash.check(meadow.item(), dotGit: ".git", entries: .git)
         #expect(checked.problem == nil && checked.plan.files.map(\.path) == ["notes.txt"])
         try meadow.write("notes.txt", "second")
-        try meadow.write("later.txt", "later")
+        for (undo, make) in [
+            ({ try meadow.remove("later.txt") }, { try meadow.write("later.txt", "later") }),
+            ({ try meadow.git("-C", meadow.path, "checkout", "-q", "README.md") }, { try meadow.remove("README.md") }),
+            ({ try meadow.remove("big.log") }, {
+                try meadow.write(".git/info/exclude", "*.log\n", in: meadow.main)
+                try meadow.write("big.log", String(repeating: "x", count: Int(SavePlan.ignoredFileLimit) + 1))
+            }),
+            ({ try meadow.git("-C", meadow.path, "reset", "-q", "--soft", "HEAD~1") }, { try meadow.git("-C", meadow.path, "commit", "-q", "--allow-empty", "-m", "later") }),
+        ] as [(() throws -> Void, () throws -> Void)] {
+            try make()
+            #expect(try meadow.clean(checked).kept?.reason == WorktreeTrash.changedReason)
+            #expect(meadow.exists(meadow.path) && meadow.saved().isEmpty)
+            try undo()
+        }
+        // Small ignored files come and go, and are copied like the rest.
+        try meadow.write("small.log", "log")
         let trashed = try #require(try meadow.clean(checked, changed: false).trashed)
-        #expect(trashed.savedChanges == 2)
+        #expect(trashed.savedChanges == 1 && trashed.savedIgnored == 1)
         #expect(try meadow.savedText("notes.txt") == "second")
-        #expect(try meadow.savedText("later.txt") == "later")
 
         // Another checkout made in it since keeps it, once files are known to have changed.
         _ = WorktreeTrash.putBack([trashed.id], store: meadow.store)

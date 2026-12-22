@@ -56,7 +56,8 @@ func runChecks() -> Int32 {
         model.setChecked([reload], false)
         model.setChecked([item(model, "rss-feed")], true)
         let again = CorralSettings(defaults: defaults)
-        t.equal(again.diskChoices, [reload.id: false, item(model, "rss-feed").id: true], "choices are saved")
+        let feed = item(model, "rss-feed")
+        t.equal(again.diskChoices, [reload.id: .keep, feed.id: DiskChoice.go("\(feed.git?.head ?? "-") \(feed.git?.changes ?? -1)")], "choices are saved")
 
         // It turns into Review work and back to Ready, and stays unchecked all along.
         let before = model.disk!
@@ -82,8 +83,28 @@ func runChecks() -> Int32 {
         model.disk = before
         t.expect(model.checked.contains { $0.worktree.name == "rss-feed" }, "a worktree back from being in use is still checked")
     }
-    let kept = DiskChoices.pruned(["/a": true, "/b": false, "/c": true], listed: ["/a"]) { $0 == "/b" }
-    t.equal(kept, ["/a": true, "/b": false], "only worktrees that are gone are forgotten")
+    let kept = DiskChoices.pruned(["/a": .go("1"), "/b": .keep, "/c": .go("1")], listed: ["/a"]) { $0 == "/b" }
+    t.equal(kept, ["/a": .go("1"), "/b": .keep], "only worktrees that are gone are forgotten")
+    t.expect(DiskChoices.mayExist("/Volumes/not-connected-\(getpid())/w/a"), "one on a disk that isn't connected may still be there")
+    t.expect(!DiskChoices.mayExist("/not-there-\(getpid())/w/a"), "one whose folder is gone isn't")
+
+    // A yes is about what was there: new work in it takes it back.
+    do {
+        let model = fresh()
+        let (feed, reload) = (item(model, "rss-feed"), item(model, "edit-reliability"))
+        model.setChecked([feed], true)
+        model.setChecked([reload], false)
+        model.setChecked([reload], true)
+        t.equal(model.settings.diskChoices[reload.id], nil, "checking a Ready one again leaves nothing behind")
+        var report = model.disk!
+        for index in report.worktrees.indices where [feed.id, reload.id].contains(report.worktrees[index].id) {
+            report.worktrees[index].git?.changes = 41
+            report.worktrees[index].git?.work = 41
+            report.worktrees[index].landing = .open(commits: 6, base: "main")
+        }
+        model.disk = report
+        t.expect(!model.checked.contains { [feed.id, reload.id].contains($0.id) }, "neither is checked with new work in it")
+    }
 
     // Header checkboxes.
     do {
@@ -136,7 +157,7 @@ func runChecks() -> Int32 {
         t.expect(!waiting.isReady, "nothing checked, nothing to agree to")
 
         model.setIncluded(model.review!.rows[0], false)
-        t.expect(model.settings.diskChoices[before[0].id] == false, "leaving one out of several is remembered")
+        t.expect(model.settings.diskChoices[before[0].id] == .keep, "leaving one out of several is remembered")
 
         // Read-only turned on meanwhile.
         model.settings.readOnly = true
@@ -151,7 +172,7 @@ func runChecks() -> Int32 {
         model.open(CleanUpReview(rows: model.checked.map { CleanUpReview.Row(item: $0) }, openedAt: now))
         for row in model.review!.rows { model.finish(row.id, .ready(SavePlan())) }
         model.setIncluded(model.review!.rows[4], false)
-        model.startCleaning()
+        model.startCleaning(at: now)
         t.equal(model.review!.rows.count, 4, "only the ones going stay on the page")
         let ids = model.review!.rows.map(\.id)
         model.startMoving(ids[0])
@@ -164,10 +185,24 @@ func runChecks() -> Int32 {
         t.expect(model.review != nil, "which goes on")
         _ = model.press(.tab)
         _ = model.press(.tab)
-        model.stopCleaning()
+        model.stopCleaning(at: now.addingTimeInterval(0.5))
+        t.expect(!model.stopsCleaning, "the second half of a double-click on Move doesn't stop it")
+        model.stopCleaning(at: now.addingTimeInterval(0.6))
         t.expect(model.stopsCleaning, "Stop is heard")
         model.finishCleaning()
         t.expect(model.review == nil && model.cleaning == nil && !model.stopsCleaning, "and the list is back")
+
+        // Several that stayed: the page says why for each.
+        model.open(CleanUpReview(rows: model.checked.map { CleanUpReview.Row(item: $0) }, openedAt: now))
+        for row in model.review!.rows { model.finish(row.id, .ready(SavePlan())) }
+        model.startCleaning(at: now)
+        for (index, row) in model.review!.rows.enumerated() { model.finishMoving(row.id, kept: index < 2 ? "zsh is working in it." : nil) }
+        model.finishCleaning()
+        t.equal(model.review?.rows.count, 2, "the ones that stayed are still on the page")
+        t.equal(DiskText.summary(model.review!), "2 worktrees stay where they are", "which says so")
+        t.equal(DiskText.saves(model.review!), "Each row says why.", "and where to look")
+        t.expect(DiskText.staying(model.review!) == nil && DiskText.stays(model.review!) == nil, "once")
+        model.closeReview()
     }
 
     // Armed: the list holds still under the pointer, and catches up after.
@@ -298,14 +333,14 @@ func runChecks() -> Int32 {
         t.equal(said("sync-blog-demos"), ["3 commits not in main", "2 uncommitted files"], "commits first")
         t.equal(said("playground-toolbar"), ["2 uncommitted files", "the rest is in main"], "never merged with files left over")
         t.equal(said("admin-dropdown-transition"), ["merged into main"], "a tool's own file isn't work")
-        t.equal(said("image-toolbar"), ["changed just now, checking"], "stale")
+        t.equal(said("image-toolbar"), ["may have changed, not checked yet"], "stale")
         t.equal(said("theme-tokens"), ["no main branch to compare with"], "no base")
         for one in model.disk!.worktrees where DiskText.work(one).joined().contains("merged") {
             t.expect(one.landing.map { if case .landed = $0 { true } else { false } } == true && one.git?.work == 0, "merged means all of it: \(one.worktree.name)")
         }
-        t.equal(DiskText.result(moved: [("a", SavePlan(), nil), ("b", SavePlan(), nil), ("c", SavePlan(), nil)], kept: [("d", "zsh is working in it.")], asked: 4).message, "Moved 3, kept 1", "both halves")
-        t.equal(DiskText.result(moved: [("a", SavePlan(deleted: ["x"]), nil)], kept: [], asked: 1).detail, "a · saved 1 file", "no branch, no promise about one")
-        t.equal(DiskText.result(moved: [("a", SavePlan(), "b"), ("c", SavePlan(), nil)], kept: [], asked: 5).message, "Moved 2 of 5, then stopped", "stopped")
+        t.equal(DiskText.result(moved: [("a", 0, nil), ("b", 0, nil), ("c", 0, nil)], kept: [("d", "zsh is working in it.")], asked: 4).message, "Moved 3, kept 1", "both halves")
+        t.equal(DiskText.result(moved: [("a", 1, nil)], kept: [], asked: 1).detail, "a · saved 1 file", "no branch, no promise about one")
+        t.equal(DiskText.result(moved: [("a", 0, "b"), ("c", 0, nil)], kept: [], asked: 5).message, "Moved 2 of 5, then stopped", "stopped")
         t.equal(DiskText.size(0), "1 KB", "never 0 KB")
     }
 

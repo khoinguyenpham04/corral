@@ -131,6 +131,11 @@ final class PanelController {
         // In the middle of composing Japanese or Chinese, every key is the input method's.
         if let editor, editor.hasMarkedText() { return false }
 
+        // A key held down moves the cursor and edits the search, and does nothing else: its
+        // repeats would answer the question the first press asked.
+        if event.isARepeat, !command, let pressed = Self.key(event), ![.up, .down, .left, .right, .tab, .backTab].contains(pressed) {
+            return editor == nil || ![.space, .delete].contains(pressed)
+        }
         if !command, let pressed = Self.key(event) {
             if model.press(pressed, typing: editor != nil) { return true }
             guard pressed == .escape else { return false }
@@ -142,7 +147,7 @@ final class PanelController {
         // There's no Edit menu to give the search field these.
         if let editor, let action = Self.editing[key] { return NSApp.sendAction(action, to: editor, from: nil) }
         if [",", "r", "q", "h", "z", "1", "2"].contains(key) {
-            onShortcut(key)
+            if !event.isARepeat { onShortcut(key) }
             return true
         }
         return false

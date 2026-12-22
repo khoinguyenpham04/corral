@@ -119,7 +119,7 @@ public struct CleanUpReview: Sendable {
     }
 
     /// How many lines a reason takes, near enough: a row's height is set before it's drawn.
-    static func lines(_ reason: String) -> Int { min(3, max(1, (reason.count + 43) / 44)) }
+    static func lines(_ reason: String) -> Int { min(5, max(1, (reason.count + 41) / 42)) }
 
     /// The most files one row lists. Past that it says how many more there are.
     static let fileLimit = 200

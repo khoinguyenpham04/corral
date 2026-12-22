@@ -68,7 +68,7 @@ public struct Palette: Sendable {
         lavender: Color(hex: 0xA25BF0),
         coral: Color(hex: 0xE5413E),
         coralFill: Color(hex: 0xE5413E),
-        mangoText: Color(hex: 0xB36B00),
+        mangoText: Color(hex: 0xA66300),
         pink: Color(hex: 0xF0708F),
         graphite: Color(hex: 0xB4B4B4),
         quiet: Color(hex: 0xDADADA),

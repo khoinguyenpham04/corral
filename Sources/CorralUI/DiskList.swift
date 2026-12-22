@@ -25,18 +25,53 @@ public enum DiskSort: String, CaseIterable, Sendable {
     }
 }
 
-/// What someone checked or unchecked, by path. Without a choice of its own, a worktree is
-/// checked while it's Ready and unchecked while it's in Review. A choice stays until the
-/// worktree is gone from the disk, whatever happens to the worktree in between.
+/// What someone decided about a worktree. Without a choice, one is checked while it's Ready and
+/// unchecked while it's in Review.
+public enum DiskChoice: Sendable, Equatable {
+    /// Unchecked. It stays that way whatever happens to it, until it's checked again.
+    case keep
+    /// Checked while it was in Review, with what was in it then. Once that's different, nobody
+    /// has said yes to it.
+    case go(String)
+
+    init(_ checked: Bool, _ item: IdleWorktree) { self = checked ? .go(Self.state(of: item)) : .keep }
+
+    init?(stored: String) {
+        if stored == "keep" { self = .keep } else if stored.hasPrefix("go ") { self = .go(String(stored.dropFirst(3))) } else { return nil }
+    }
+
+    var stored: String {
+        switch self {
+        case .keep: "keep"
+        case let .go(state): "go " + state
+        }
+    }
+
+    /// The commit it's on and how many uncommitted files it has.
+    static func state(of item: IdleWorktree) -> String { "\(item.git?.head ?? "-") \(item.git?.changes ?? -1)" }
+}
+
+/// Choices by path, kept between launches until the worktree is cleaned up or gone.
 public enum DiskChoices {
-    public static func isChecked(_ item: IdleWorktree, tier: Tier, choices: [String: Bool]) -> Bool {
-        tier != .keep && (choices[item.id] ?? (tier == .ready))
+    public static func isChecked(_ item: IdleWorktree, tier: Tier, choices: [String: DiskChoice]) -> Bool {
+        switch (tier, choices[item.id]) {
+        case (.keep, _), (_, .keep): false
+        case (.ready, _): true
+        case (.review, let choice): choice == .go(DiskChoice.state(of: item))
+        }
     }
 
     /// Forgets the choices about worktrees that are gone. One that isn't listed may only have
     /// something running in it, so `exists` has the last word.
-    public static func pruned(_ choices: [String: Bool], listed: Set<String>, exists: (String) -> Bool) -> [String: Bool] {
+    public static func pruned(_ choices: [String: DiskChoice], listed: Set<String>, exists: (String) -> Bool) -> [String: DiskChoice] {
         choices.filter { listed.contains($0.key) || exists($0.key) }
+    }
+
+    /// Whether a worktree may still be there: its folder is, or the disk it's on isn't connected.
+    public static func mayExist(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", maxSplits: 2)
+        if parts.count == 3, parts[0] == "Volumes", !FileManager.default.fileExists(atPath: "/Volumes/" + parts[1]) { return true }
+        return FileManager.default.fileExists(atPath: path)
     }
 }
 
@@ -44,11 +79,11 @@ public enum DiskChoices {
 public enum CheckState: Sendable {
     case on, off, mixed
 
-    public static func of(_ ids: [String], isChecked: (String) -> Bool) -> CheckState {
+    public static func of<Item>(_ items: [Item], isChecked: (Item) -> Bool) -> CheckState {
         var on = false
         var off = false
-        for id in ids {
-            if isChecked(id) { on = true } else { off = true }
+        for item in items {
+            if isChecked(item) { on = true } else { off = true }
             if on, off { return .mixed }
         }
         return on ? .on : .off

@@ -53,7 +53,7 @@ public enum DiskText {
     /// "3 commits not in main", "merged into main". Nothing is called merged while some of its
     /// work isn't.
     public static func work(_ item: IdleWorktree) -> [String] {
-        if item.isStale { return ["changed just now, checking"] }
+        if item.isStale { return ["may have changed, not checked yet"] }
         let changes = uncommitted(item)
         let files = changes > 0 ? count(changes, "uncommitted file", "uncommitted files") : nil
         switch item.landing {
@@ -101,7 +101,7 @@ public enum DiskText {
         if worktree.title != nil { about.append("folder \(worktree.name)") }
         lines.append(about.joined(separator: " · "))
         if item.isStale {
-            lines.append("Something in it changed since Corral last looked, so Corral is looking again.")
+            lines.append("Something in it may have changed since Corral last looked. It isn't Ready until Corral has looked again.")
         }
         switch item.landing {
         case let .landed(into):
@@ -144,7 +144,10 @@ public enum DiskText {
     /// "4 worktrees in 2 repositories · frees 3.4 GB".
     public static func summary(_ review: CleanUpReview) -> String {
         let rows = review.wanted
-        guard !rows.isEmpty else { return review.staying.isEmpty ? "Nothing checked" : "Nothing can move" }
+        guard !rows.isEmpty else {
+            let staying = review.staying.count
+            return staying < review.rows.count ? "Nothing checked" : staying == 1 ? "It stays where it is" : "\(staying.formatted()) worktrees stay where they are"
+        }
         let repositories = Set(rows.map(\.item.worktree.repoPath)).count
         let what = count(rows.count, "worktree", "worktrees")
         let place = repositories > 1 ? " in \(count(repositories, "repository", "repositories"))" : " in \(rows[0].item.worktree.repoName)"
@@ -157,7 +160,9 @@ public enum DiskText {
             return "Checking what each one holds: \(review.checked) of \(review.rows.count)…"
         }
         let going = review.going
-        guard !going.isEmpty else { return "Check a worktree to move it." }
+        guard !going.isEmpty else {
+            return review.staying.count < review.rows.count ? "Check a worktree to move it." : review.rows.count == 1 ? "Its row says why." : "Each row says why."
+        }
         let plans = going.compactMap(\.plan)
         let changes = plans.reduce(0) { $0 + $1.changes }
         let local = plans.reduce(0) { $0 + $1.ignored }
@@ -189,8 +194,9 @@ public enum DiskText {
     }
 
     /// What a clean-up leaves alone, in one line. One on no branch has none to promise.
-    public static func stays(_ review: CleanUpReview) -> String {
+    public static func stays(_ review: CleanUpReview) -> String? {
         let rows = review.wanted
+        guard !rows.isEmpty else { return nil }
         let onBranch = rows.contains { $0.item.worktree.branch != nil }
         return rows.count == 1
             ? (onBranch ? "Its branch stays. " : "") + "The Trash keeps the folder until you empty it."
@@ -200,7 +206,7 @@ public enum DiskText {
     /// "2 stay where they are.", or nil when everything can go.
     public static func staying(_ review: CleanUpReview) -> String? {
         let count = review.staying.count
-        guard count > 0 else { return nil }
+        guard count > 0, count < review.rows.count else { return nil }
         return count == 1 ? "1 stays where it is, and its row says why." : "\(count) stay where they are, and their rows say why."
     }
 
@@ -244,10 +250,10 @@ public enum DiskText {
 
     // MARK: Afterwards
 
-    /// What a clean-up did. `moved` and `kept` pair a worktree's name with what was saved from
-    /// it, or why it stayed. `asked` is more than the two together when someone pressed Stop.
+    /// What a clean-up did. `moved` and `kept` pair a worktree's name with how many files were
+    /// saved from it, or why it stayed. `asked` is more than the two together when someone pressed Stop.
     public static func result(
-        moved: [(label: String, plan: SavePlan, branch: String?)], kept: [(label: String, reason: String)], asked: Int
+        moved: [(label: String, files: Int, branch: String?)], kept: [(label: String, reason: String)], asked: Int
     ) -> (message: String, detail: String?) {
         func trimmed(_ reason: String) -> String { reason.hasSuffix(".") ? String(reason.dropLast()) : reason }
         guard !moved.isEmpty else {
@@ -256,7 +262,7 @@ public enum DiskText {
         }
         if let first = kept.first { return ("Moved \(moved.count), kept \(kept.count)", "\(first.label): \(trimmed(first.reason))") }
         if moved.count < asked { return ("Moved \(moved.count) of \(asked), then stopped", "The rest are where they were") }
-        let files = moved.reduce(0) { $0 + $1.plan.files.count + $1.plan.deleted.count }
+        let files = moved.reduce(0) { $0 + $1.files }
         let branches = moved.contains { $0.branch != nil } ? "branches stay" : nil
         let saved = files > 0 ? "saved \(count(files, "file", "files"))" : nil
         // A title can be longer than the line, so it goes in the second one, where it can be cut.
