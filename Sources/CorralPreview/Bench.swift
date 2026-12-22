@@ -54,7 +54,7 @@ func runBench() {
     NSApp.setActivationPolicy(.accessory)
     let suite = "io.github.khoinguyenpham04.corral.bench"
     let defaults = UserDefaults(suiteName: suite)!
-    // `--bench grow` only keeps one size changing, to attach a profiler to.
+    // `--bench grow` only keeps sizes changing, and `--bench grow go` rows leaving, to attach a profiler to.
     let growing = CommandLine.arguments.contains("grow")
     for count in growing ? [100] : [15, 100, 1000] {
         defaults.removePersistentDomain(forName: suite)
@@ -87,11 +87,9 @@ func runBench() {
         let first = show()
         if growing {
             var report = report
-            for _ in 0..<20 {
-                withAnimation(Motion.data) {
-                    report.worktrees[0].usage?.freeable += 50 << 20
-                    model.disk = report
-                }
+            for index in 0..<20 {
+                if CommandLine.arguments.contains("go") { report.worktrees.remove(at: 1) } else { report.worktrees[index].usage?.freeable += 50 << 20 }
+                model.measured(report)
                 spin(1)
             }
             return
@@ -115,23 +113,29 @@ func runBench() {
             withAnimation(Motion.data) {
                 model.now = Date()
                 model.snapshot = snapshot
-                let next = rebuilt(report)
-                if next != model.disk { model.disk = next }
             }
+            model.measured(rebuilt(report))
             spin(2)
         }
         let sampled = cpuTime() - before
         before = cpuTime()
         var changing = report
         for index in 0..<samples {
-            withAnimation(Motion.data) {
-                model.now = Date()
-                changing.worktrees[index].usage?.freeable += 50 << 20
-                model.disk = changing
-            }
+            withAnimation(Motion.data) { model.now = Date() }
+            changing.worktrees[index].usage?.freeable += 50 << 20
+            model.measured(changing)
             spin(2)
         }
         let changed = cpuTime() - before
+
+        // One goes, which slides the rest up.
+        before = cpuTime()
+        for _ in 0..<samples {
+            changing.worktrees.remove(at: 1)
+            model.measured(changing)
+            spin(2)
+        }
+        let removed = cpuTime() - before
 
         // The rest of a sample: working out the report, which AppStore does on the main thread.
         let processes = (0..<700).map { process($0) }
@@ -162,6 +166,7 @@ func runBench() {
           open again           \(ms(again.sorted()[2])) median of 5, worst \(ms(again.max()!))
           a sample, no change  \(ms(max(0, sampled - idle) / Double(samples))) CPU over 2 s (idle panel \(ms(idle / Double(samples))))
           a sample, one grew   \(ms(max(0, changed - idle) / Double(samples))) CPU over 2 s
+          a sample, one left   \(ms(max(0, removed - idle) / Double(samples))) CPU over 2 s
           list: lay out \(ms(laying)), by name \(ms(naming)), search \(ms(searching))
           IdleWorktrees.report \(ms(reporting)) with 700 processes (CorralCore)
         """)

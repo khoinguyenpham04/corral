@@ -4,7 +4,6 @@ import SwiftUI
 /// The page between "Review" and the Trash: what would go, what's saved from each and what
 /// isn't, with every worktree on it. It turns into the clean-up's progress once it's agreed to.
 struct ReviewPage: View {
-    @Environment(\.palette) private var palette
     let review: CleanUpReview
     let model: PanelModel
 

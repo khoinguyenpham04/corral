@@ -138,6 +138,10 @@ public struct DiskList: Sendable, Equatable {
         !item.canTrash && item.holds.allSatisfy(\.isSaveable)
     }
 
+    static func section(of item: IdleWorktree, now: Date) -> SectionID {
+        isPending(item) ? .pending : .tier(item.tier(now: now))
+    }
+
     public func isOpen(_ id: SectionID) -> Bool { sections.first { $0.id == id }?.isOpen ?? false }
 
     /// `keeping` is a list someone is pointing at: worktrees it already shows stay in its
@@ -149,14 +153,11 @@ public struct DiskList: Sendable, Equatable {
         let items = report?.worktrees ?? []
         var pending: [IdleWorktree] = []
         for item in items {
-            if Self.isPending(item) {
-                pending.append(item)
-                continue
-            }
-            switch item.tier(now: now) {
-            case .ready: ready.append(item)
-            case .review: review.append(item)
-            case .keep: keep.append(item)
+            switch Self.section(of: item, now: now) {
+            case .tier(.ready): ready.append(item)
+            case .tier(.review): review.append(item)
+            case .tier(.keep): keep.append(item)
+            default: pending.append(item)
             }
         }
         total = items.count

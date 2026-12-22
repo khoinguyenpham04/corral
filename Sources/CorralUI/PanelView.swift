@@ -511,7 +511,6 @@ struct MemoryControls: View {
 /// Trash; and Stop while they're moving. Never two that could be mistaken for each other in
 /// one place at one time: Move to Trash ignores the first moment after it appears.
 struct DiskControls: View {
-    @Environment(\.palette) private var palette
     let model: PanelModel
 
     var body: some View {

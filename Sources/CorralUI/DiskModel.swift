@@ -26,6 +26,30 @@ public enum RowButton: Sendable {
     case review
 }
 
+// MARK: Measuring
+
+extension PanelModel {
+    /// Takes in what Corral measured since. Worktrees that come, go or change section slide into
+    /// place; a new size alone just shows, since sliding rows about for it would cost more than
+    /// everything else a sample does.
+    public func measured(_ report: DiskReport?) {
+        guard report != disk else { return }
+        var places: [String: DiskList.SectionID] = [:]
+        for section in [list.ready, list.review, list.keep] {
+            let id = section.first.map { DiskList.section(of: $0, now: now) }
+            for item in section { places[item.id] = id }
+        }
+        let settled = (report?.worktrees.count ?? 0) == list.total && report?.worktrees.allSatisfy { places[$0.id] == DiskList.section(of: $0, now: now) } ?? true
+        if settled {
+            var still = Transaction(animation: nil)
+            still.disablesAnimations = true
+            withTransaction(still) { disk = report }
+        } else {
+            withAnimation(Motion.data) { disk = report }
+        }
+    }
+}
+
 // MARK: Choosing
 
 extension PanelModel {

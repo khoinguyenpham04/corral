@@ -204,9 +204,9 @@ final class AppStore {
                 model.now = Date()
                 model.snapshot = snapshot
                 model.hibernated = records
-                publishDisk()
                 reloadActivity()
             }
+            publishDisk()
         } else {
             pending = (snapshot, records)
         }
@@ -231,7 +231,7 @@ final class AppStore {
         // looking for who's in each of a thousand worktrees quick.
         let placed = processes.filter { $0.cwd.map { $0 != "/" } ?? false }
         let report = worktrees.report(snapshot: latest, processes: placed, hibernated: model.hibernated) ?? (looked ? DiskReport(worktrees: []) : nil)
-        if report != model.disk { model.disk = report }
+        model.measured(report)
         pruneChoices()
         if volumeCheckedAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
             volumeCheckedAt = Date()
@@ -666,7 +666,7 @@ final class AppStore {
             model.finishMoving(item.id, kept: reason)
             model.trashing.remove(item.id)
             reloadActivity()
-            withAnimation(Motion.layout) { publishDisk() }
+            publishDisk()
         }
         model.trashing.subtract(ids)
         refreshSavedCopies()
@@ -743,7 +743,7 @@ final class AppStore {
             }
             if demo { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
             refreshSavedCopies()
-            withAnimation(Motion.layout) { publishDisk() }
+            publishDisk()
         }
     }
 
@@ -793,7 +793,7 @@ final class AppStore {
         model.restoring.subtract(wanted)
         defer {
             refreshSavedCopies()
-            withAnimation(Motion.layout) { publishDisk() }
+            publishDisk()
         }
         let back = result.restored + result.offBranch.map(\.worktree) + result.unlinked
         for worktree in back { logBack(label(worktree), repo: worktree.repoName) }

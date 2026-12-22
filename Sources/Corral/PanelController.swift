@@ -140,10 +140,7 @@ final class PanelController {
         guard command else { return false }
         if key == "f" { return model.press(.find) }
         // There's no Edit menu to give the search field these.
-        if let editor, let action = Self.editing[key] {
-            if key == "z", model.toast?.action != nil { onShortcut(key) } else { NSApp.sendAction(action, to: editor, from: nil) }
-            return true
-        }
+        if let editor, let action = Self.editing[key] { return NSApp.sendAction(action, to: editor, from: nil) }
         if [",", "r", "q", "h", "z", "1", "2"].contains(key) {
             onShortcut(key)
             return true
@@ -153,7 +150,6 @@ final class PanelController {
 
     private static let editing: [String: Selector] = [
         "a": #selector(NSText.selectAll(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "x": #selector(NSText.cut(_:)),
-        "z": Selector(("undo:")),
     ]
 
     private static func key(_ event: NSEvent) -> PanelKey? {

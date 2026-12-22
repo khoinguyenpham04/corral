@@ -118,8 +118,12 @@ func runLive(directory: URL?) -> Int32 {
     }
     let y = listTop + 8 + model.list.offsets[target] - 9000 + 25
     expect(model.isChecked(chosen!, in: .tier(.ready)), "a row far down starts checked")
-    click(28 + 120, y)
-    spin(0.3)
+    // A posted click now and then misses a tap gesture in a window that isn't in front, even on a
+    // bare view, so it gets three tries.
+    for _ in 0..<3 where model.isChecked(chosen!, in: .tier(.ready)) {
+        click(28 + 120, y)
+        spin(0.4)
+    }
     spin(0.2)
     expect(!model.isChecked(chosen!, in: .tier(.ready)), "a click on the row where it's drawn unchecks that one")
     picture("3-unchecked")
