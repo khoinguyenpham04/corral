@@ -464,13 +464,18 @@ public struct SavedCopies: Sendable {
         }
     }
 
+    /// Whether there's nothing in the Saved folder worth keeping: no copies, only what Finder or
+    /// a crash left there.
+    public var isEmpty: Bool {
+        !((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { $0 != ".DS_Store" && !$0.hasSuffix(Self.partial) }
+    }
+
     /// Deletes everything in Corral's own folder but the copies, for Uninstall. When there are
     /// any, they stay where they are and `kept` says where. `failed` is what it couldn't delete.
     public func deleteEverythingElse() -> (failed: [URL], kept: URL?) {
         let fm = FileManager.default
         let data = folder.deletingLastPathComponent()
-        let copies = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0 != ".DS_Store" }
-        guard !copies.isEmpty else {
+        guard !isEmpty else {
             guard fm.fileExists(atPath: data.path) else { return ([], nil) }
             return ((try? fm.removeItem(at: data)) == nil ? [data] : [], nil)
         }

@@ -315,13 +315,14 @@ case "restore":
     // Worktrees an older Corral moved have no copy, and can still come back from the Trash.
     let bare = trashed.filter { item in !copies.contains { $0.id == item.id || $0.folder == item.saved } }
     let wanted = name.lowercased()
-    let byID = copies.filter { $0.folder.lowercased() == wanted || (wanted.count >= 4 && $0.folder.suffix(8).hasPrefix(wanted)) }
-    let named = byID.isEmpty ? copies.filter { $0.name.lowercased() == wanted || $0.title?.lowercased() == wanted } : byID
-    let others = byID.isEmpty ? bare.filter { $0.name.lowercased() == wanted } : []
-    guard named.count + others.count > 0 else { fail("no saved copy is called \(name); see corral saved") }
+    let others = bare.filter { $0.name.lowercased() == wanted }
+    var named = copies.filter { [$0.folder, $0.name, $0.title].contains { $0?.lowercased() == wanted } }
+    if named.isEmpty, others.isEmpty, wanted.count >= 4 { named = copies.filter { $0.folder.suffix(8).hasPrefix(wanted) } }
+    guard !(named.isEmpty && others.isEmpty) else { fail("no saved copy is called \(name); see corral saved") }
     guard named.count + others.count == 1 else {
+        guard let first = named.first else { fail("\(others.count) worktrees in the Trash are called \(name): put back the one you want in Finder") }
         out.saved(named, in: SavedCopies.shared.folder)
-        fail("\(named.count + others.count) worktrees are called \(name): pick one by the ID in front of it, like corral restore \(named[0].folder.suffix(8))")
+        fail("\(named.count + others.count) worktrees are called \(name): pick one by the ID in front of it, like corral restore \(first.folder.suffix(8))")
     }
     if let id = others.first?.id ?? named.first(where: \.isInTrash).map({ copy in trashed.first { $0.id == copy.id || $0.saved == copy.folder }?.id ?? copy.id }) {
         let result = WorktreeTrash.putBack([id], store: .shared)

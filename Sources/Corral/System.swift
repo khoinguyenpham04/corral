@@ -63,7 +63,7 @@ enum Uninstaller {
     /// Where the saved copies of worktrees are, while there are any. Removing Corral leaves them
     /// there, so say so: before it, to warn that they stay, and after it, to say where.
     static var savedCopies: URL? {
-        SavedCopies.shared.list().isEmpty ? nil : SavedCopies.shared.folder
+        SavedCopies.shared.isEmpty ? nil : SavedCopies.shared.folder
     }
 
     /// Removes everything but the settings, the app and the saved copies, and returns what it
