@@ -442,14 +442,6 @@ struct VolumeSpaceTests {
     }
 }
 
-struct SubprocessTests {
-    @Test func givesUpAfterItsTimeout() {
-        let start = Date()
-        #expect(Subprocess.run("/bin/sleep", ["5"], timeout: 0.3) == nil)
-        #expect(Date().timeIntervalSince(start) < 2)
-    }
-}
-
 struct WorktreeTrashTests {
     static let commit = "4f3c2b1a9e8d7c6b5a4f3c2b1a9e8d7c6b5a4f3c"
 

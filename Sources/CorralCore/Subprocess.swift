@@ -1,7 +1,8 @@
+import Darwin
 import Foundation
 
-/// Runs the few commands Corral needs (git, xcode-select) without letting them ask anything,
-/// and gives up on them after a timeout.
+/// Runs the few commands Corral needs (git, xcode-select) without letting them ask anything or
+/// contact a remote on their own, and gives up on them after a timeout.
 enum Subprocess {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var found: String?
@@ -46,12 +47,26 @@ enum Subprocess {
     /// Like `run`, with the exit status, for commands whose status is the answer
     /// (`git symbolic-ref -q` exits 1 for a detached HEAD). Nil when it couldn't run or timed out.
     static func runStatus(
-        _ path: String, _ arguments: [String], input: String? = nil, environment extra: [String: String] = [:], timeout: TimeInterval
+        _ path: String, _ arguments: [String], input: String? = nil, environment: [String: String] = [:], timeout: TimeInterval
     ) -> (status: Int32, output: String)? {
+        runData(path, arguments, input: input.map { Data($0.utf8) }, environment: environment, timeout: timeout)
+            .map { ($0.status, String(decoding: $0.output, as: UTF8.self)) }
+    }
+
+    /// Like `runStatus`, for output that isn't text. With `output`, what it writes goes straight
+    /// into that file instead. `grace` is how long to wait, once it has exited, for everything it
+    /// started to let go of its output: past that there's no telling whether all of it arrived,
+    /// so it counts as no answer.
+    static func runData(
+        _ path: String, _ arguments: [String], input: Data? = nil, output: FileHandle? = nil, environment extra: [String: String] = [:],
+        timeout: TimeInterval, grace: TimeInterval = 5
+    ) -> (status: Int32, output: Data)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment.filter { !repositoryVariables.contains($0.key) }
+        // Looking at a partial clone never fetches what it's missing. Making a worktree again may.
+        environment["GIT_NO_LAZY_FETCH"] = "1"
         environment.merge(extra) { $1 }
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["GIT_ASKPASS"] = "/usr/bin/false"
@@ -65,8 +80,8 @@ enum Subprocess {
         // run out of time on a busy Mac and leave the worktree unchecked.
         let caller = Thread.current.qualityOfService
         process.qualityOfService = caller == .background ? .utility : caller
-        let pipe = Pipe()
-        process.standardOutput = pipe
+        let pipe = output == nil ? Pipe() : nil
+        if let output { process.standardOutput = output } else { process.standardOutput = pipe }
         process.standardError = FileHandle.nullDevice
         let stdin = input.map { _ in Pipe() }
         process.standardInput = stdin ?? FileHandle.nullDevice
@@ -79,25 +94,66 @@ enum Subprocess {
             let handle = stdin.fileHandleForWriting
             _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
             Thread.detachNewThread {
-                try? handle.write(contentsOf: Data(input.utf8))
+                try? handle.write(contentsOf: input)
                 try? handle.close()
             }
         }
-        // Read while it runs, so a full pipe can never stall it. On a thread of its own: the
-        // caller blocks until it's done, and callers running many at once (a check of every
-        // worktree) can fill Dispatch's pool, where a reader would wait for a free thread forever.
-        nonisolated(unsafe) var data = Data()
-        let reading = DispatchGroup()
-        reading.enter()
-        Thread.detachNewThread {
-            data = pipe.fileHandleForReading.readDataToEndOfFile()
-            reading.leave()
-        }
+        let reader = pipe.map { Reader($0) }
+        defer { reader?.stop() }
         if exited.wait(timeout: .now() + timeout) == .timedOut {
+            // Gone before this returns, so whoever tidies up after it isn't racing it.
             process.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 2)
+            }
             return nil
         }
-        reading.wait()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        guard let reader else { return (process.terminationStatus, Data()) }
+        return reader.finish(within: grace).map { (process.terminationStatus, $0) }
+    }
+
+    /// Reads what a command writes while it runs, so a full pipe can never stall it. On a thread
+    /// of its own: the caller blocks until it's done, and callers running many at once (a check
+    /// of every worktree) can fill Dispatch's pool, where a reader would wait for a free thread
+    /// forever. A process the command left behind can keep the pipe open, so it stops when told to.
+    private final class Reader: @unchecked Sendable {
+        private let pipe: Pipe
+        private let lock = NSLock()
+        private var stopped = false
+        private var data = Data()
+        private var failed = false
+        private let ended = DispatchSemaphore(value: 0)
+
+        init(_ pipe: Pipe) {
+            self.pipe = pipe
+            Thread.detachNewThread { self.read() }
+        }
+
+        /// Everything it wrote, or nil if the end didn't come in time.
+        func finish(within grace: TimeInterval) -> Data? {
+            guard ended.wait(timeout: .now() + grace) == .success, !failed else { return nil }
+            return data
+        }
+
+        func stop() { lock.withLock { stopped = true } }
+
+        private func read() {
+            let file = pipe.fileHandleForReading.fileDescriptor
+            var buffer = [UInt8](repeating: 0, count: 64 << 10)
+            while !lock.withLock({ stopped }) {
+                var waiting = pollfd(fd: file, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&waiting, 1, 500)
+                if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+                let count = ready < 0 ? -1 : Darwin.read(file, &buffer, buffer.count)
+                if count > 0 {
+                    data.append(contentsOf: buffer[..<count])
+                } else if count == 0 || errno != EINTR {
+                    failed = count < 0
+                    ended.signal()
+                    return
+                }
+            }
+        }
     }
 }
