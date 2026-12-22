@@ -141,7 +141,7 @@ struct ReviewRow: View {
         .accessibilityLabel(row.item.worktree.label)
         .accessibilityValue(([checkable ? (row.included ? "checked" : "unchecked") : nil, row.stays.map { "stays: " + $0 }]
             .compactMap { $0 } + (row.stays == nil ? status.map(\.0) : []) + [row.item.usage.map { Format.bytes($0.freeable) } ?? ""]).joined(separator: ", "))
-        .accessibilityAddTraits(checkable ? .isToggle : [])
+        .accessibilityAddTraits(checkable ? [.isButton, .isToggle] : [])
         .accessibilityAction { model.setIncluded(row, !row.included) }
         .accessibilityActions {
             if hasFiles { Button(open ? "Hide its files" : "Show the files Corral saves") { model.toggleFiles(row.id) } }

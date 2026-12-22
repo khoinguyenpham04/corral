@@ -75,6 +75,31 @@ func runLive(directory: URL?) -> Int32 {
     expect(abs(full - (model.list.height + 16)) < 2, "the list is as tall as all its rows (\(Int(full)) pt)")
     expect(abs(scroll.frame.height - 658) < 2, "and shows as much as fits (\(Int(scroll.frame.height)) pt)")
 
+    // What VoiceOver finds.
+    var spoken: [String] = []
+    func listen(_ element: NSObject, _ depth: Int = 0) {
+        func ask(_ attribute: String) -> Any? {
+            let selector = NSSelectorFromString(attribute)
+            return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        }
+        let label = ask("accessibilityLabel") as? String ?? ask("accessibilityTitle") as? String ?? ""
+        let value = ask("accessibilityValue").map { "\($0)" } ?? ""
+        if !label.isEmpty || !value.isEmpty { spoken.append("\(ask("accessibilityRole") ?? "?") | \(label) | \(value)") }
+        guard depth < 40 else { return }
+        for child in ask("accessibilityChildren") as? [NSObject] ?? [] { listen(child, depth + 1) }
+    }
+    // SwiftUI describes itself only once something asks the way VoiceOver does.
+    NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
+    listen(window.contentView!)
+    spin(0.5)
+    spoken = []
+    listen(window.contentView!)
+    if let directory { try? spoken.joined(separator: "\n").write(to: directory.appendingPathComponent("live-spoken.txt"), atomically: true, encoding: .utf8) }
+    expect(spoken.contains { $0.contains("All in Ready to clean up") && $0.contains("checked") }, "VoiceOver hears a section's checkbox and whether it's on")
+    expect(spoken.contains { $0.hasPrefix("AXCheckBox") && $0.contains("| checked, merged into main") }, "and a row's state, work and size")
+    expect(spoken.contains { $0.contains("AXTextField | Search worktrees") }, "and the search field")
+    expect(spoken.contains { $0.contains("Review 2") }, "and the button")
+
     // Scrolled around, there's always something where the eye is.
     let top = scroll.convert(scroll.bounds, to: nil).maxY
     let listTop = window.frame.height - top

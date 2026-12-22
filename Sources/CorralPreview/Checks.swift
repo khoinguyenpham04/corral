@@ -304,7 +304,7 @@ func runChecks() -> Int32 {
             t.expect(one.landing.map { if case .landed = $0 { true } else { false } } == true && one.git?.work == 0, "merged means all of it: \(one.worktree.name)")
         }
         t.equal(DiskText.result(moved: [("a", SavePlan(), nil), ("b", SavePlan(), nil), ("c", SavePlan(), nil)], kept: [("d", "zsh is working in it.")], asked: 4).message, "Moved 3, kept 1", "both halves")
-        t.equal(DiskText.result(moved: [("a", SavePlan(deleted: ["x"]), nil)], kept: [], asked: 1).detail, "Saved 1 file", "no branch, no promise about one")
+        t.equal(DiskText.result(moved: [("a", SavePlan(deleted: ["x"]), nil)], kept: [], asked: 1).detail, "a · saved 1 file", "no branch, no promise about one")
         t.equal(DiskText.result(moved: [("a", SavePlan(), "b"), ("c", SavePlan(), nil)], kept: [], asked: 5).message, "Moved 2 of 5, then stopped", "stopped")
         t.equal(DiskText.size(0), "1 KB", "never 0 KB")
     }

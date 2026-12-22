@@ -346,7 +346,7 @@ struct DiskRow: View {
         .accessibilityLabel(item.worktree.label)
         .accessibilityValue(([checkable ? (checked ? "checked" : "unchecked") : nil] + status + [item.usage.map { Format.bytes($0.freeable) }])
             .compactMap { $0 }.joined(separator: ", "))
-        .accessibilityAddTraits(checkable ? .isToggle : [])
+        .accessibilityAddTraits(checkable ? [.isButton, .isToggle] : [])
         .accessibilityAction { if checkable { model.setChecked([item], !checked) } }
         .accessibilityActions {
             if button != nil { Button("Move to Trash…") { model.actions.review([item]) } }
@@ -608,7 +608,7 @@ struct DiskTools: View {
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.text3)
+                Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.text3).accessibilityHidden(true)
                 field.font(.system(size: 12)).foregroundStyle(palette.text).background(alignment: .leading) {
                     // Drawn here: a text field gives its own prompt the text's colour.
                     if model.query.isEmpty {
@@ -641,6 +641,7 @@ struct DiskTools: View {
             TextField("Search worktrees", text: $model.query, prompt: Text(""))
                 .textFieldStyle(.plain)
                 .focused($typing)
+                .accessibilityLabel("Search worktrees")
                 .help("Matches titles, folders, repositories and branches · ⌘F")
         } else {
             Text(model.query)

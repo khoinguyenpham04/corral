@@ -252,19 +252,17 @@ public enum DiskText {
         func trimmed(_ reason: String) -> String { reason.hasSuffix(".") ? String(reason.dropLast()) : reason }
         guard !moved.isEmpty else {
             guard let first = kept.first else { return ("Nothing moved", nil) }
-            return (kept.count == 1 ? "Kept \(first.label) where it is" : "Kept all \(kept.count) where they are", trimmed(first.reason))
+            return (kept.count == 1 ? "Kept it where it is" : "Kept all \(kept.count) where they are", "\(first.label): \(trimmed(first.reason))")
         }
         if let first = kept.first { return ("Moved \(moved.count), kept \(kept.count)", "\(first.label): \(trimmed(first.reason))") }
         if moved.count < asked { return ("Moved \(moved.count) of \(asked), then stopped", "The rest are where they were") }
         let files = moved.reduce(0) { $0 + $1.plan.files.count + $1.plan.deleted.count }
-        let onBranches = moved.filter { $0.branch != nil }.count
-        let branches = onBranches == 0 ? nil : moved.count == 1 ? "its branch stays" : "branches stay"
-        let saved = files > 0 ? "Saved \(count(files, "file", "files"))" : nil
+        let branches = moved.contains { $0.branch != nil } ? "branches stay" : nil
+        let saved = files > 0 ? "saved \(count(files, "file", "files"))" : nil
+        // A title can be longer than the line, so it goes in the second one, where it can be cut.
+        if moved.count == 1 { return ("Moved to the Trash", [moved[0].label, saved].compactMap { $0 }.joined(separator: " · ")) }
         let detail = [saved, branches].compactMap { $0 }.joined(separator: " · ")
-        return (
-            "Moved \(moved.count == 1 ? moved[0].label : "\(moved.count) worktrees") to the Trash",
-            detail.isEmpty ? "Put it back any time from Recently cleaned up" : detail.prefix(1).uppercased() + detail.dropFirst()
-        )
+        return ("Moved \(moved.count) worktrees to the Trash", detail.isEmpty ? nil : detail.prefix(1).uppercased() + detail.dropFirst())
     }
 
     /// "meadow · 2 h ago · 12 files saved, 21 MB".

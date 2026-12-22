@@ -734,12 +734,12 @@ final class AppStore {
             model.restoring.remove(copy.id)
             switch result {
             case let .failed(reason):
-                show(Toast(message: "Couldn't restore \(copy.label)", detail: reason))
+                show(Toast(message: "Couldn't restore it", detail: "\(copy.label): \(reason)"))
             case .onBranch, .offBranch:
                 logBack(copy.label, repo: copy.repoName)
-                var detail = "Everything Corral saved is back in \(Format.path(copy.path))"
+                var detail = "\(copy.label) · \(Format.path(copy.path))"
                 if case let .offBranch(reason) = result { detail = Self.offBranch(copy.branch, reason) }
-                show(Toast(message: "Restored \(copy.label)", detail: detail))
+                show(Toast(message: "Restored 1 worktree", detail: detail))
             }
             if demo { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
             refreshSavedCopies()
@@ -764,8 +764,8 @@ final class AppStore {
             let deleted = demo ? true : await worktrees.deleteSaved(copy)
             if deleted { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
             show(deleted
-                ? Toast(message: "Deleted the saved copy of \(copy.label)")
-                : Toast(message: "Couldn't delete the saved copy of \(copy.label)", detail: "It's still in \(Format.path(copy.folder))"))
+                ? Toast(message: "Deleted the saved copy", detail: copy.label)
+                : Toast(message: "Couldn't delete the saved copy", detail: "It's still in \(Format.path(copy.folder))"))
             refreshSavedCopies()
         }
     }
@@ -785,7 +785,7 @@ final class AppStore {
                 model.savedCopies.removeAll { wanted.contains($0.id) }
                 model.disk = PreviewData.disk()
             }
-            show(Toast(message: "Put back \(ids.count == 1 ? labels[ids[0]] ?? "it" : "\(ids.count) worktrees")"))
+            show(Toast(message: "Put back \(DiskText.count(ids.count, "worktree", "worktrees"))", detail: ids.count == 1 ? labels[ids[0]] : nil))
             return true
         }
         withAnimation(Motion.swap) { model.restoring.formUnion(wanted) }
@@ -797,11 +797,11 @@ final class AppStore {
         }
         let back = result.restored + result.offBranch.map(\.worktree) + result.unlinked
         for worktree in back { logBack(label(worktree), repo: worktree.repoName) }
-        let names = back.count == 1 ? label(back[0]) : "\(back.count) worktrees"
+        let names = DiskText.count(back.count, "worktree", "worktrees")
         if let failure = result.failed.first {
             let failed = result.failed.count
             show(Toast(
-                message: back.isEmpty ? "Couldn't put back \(failed == 1 ? label(failure.worktree) : "\(failed) worktrees")" : "Put back \(back.count), couldn't put back \(failed)",
+                message: back.isEmpty ? "Couldn't put back \(DiskText.count(failed, "worktree", "worktrees"))" : "Put back \(back.count), couldn't put back \(failed)",
                 detail: "\(label(failure.worktree)): \(failure.reason)"
             ))
         } else if let unlinked = result.unlinked.first {
@@ -809,7 +809,7 @@ final class AppStore {
         } else if let off = result.offBranch.first {
             show(Toast(message: "Put back \(names)", detail: Self.offBranch(off.worktree.branch, off.reason)))
         } else if !back.isEmpty {
-            show(Toast(message: "Put back \(names)"))
+            show(Toast(message: "Put back \(names)", detail: back.count == 1 ? label(back[0]) : nil))
         } else if quietIfGone {
             return false
         } else {
@@ -818,13 +818,13 @@ final class AppStore {
         return true
     }
 
-    /// Why a worktree that's back is detached, and what to do about it.
+    /// Why a worktree that's back isn't on its branch, and what to do about it.
     private static func offBranch(_ branch: String?, _ reason: WorktreeTrash.OffBranch.Reason) -> String {
         let branch = branch ?? "its branch"
         return switch reason {
-        case .moved: "\(branch) moved on while it was away, so it's detached: git switch \(branch) to catch up"
-        case .taken: "\(branch) is checked out in another worktree now, so it's detached"
-        case .unknown: "Git couldn't put it back on \(branch), so it's detached for now"
+        case .moved: "\(branch) has moved on since, so it's back without a branch. git switch \(branch) catches it up."
+        case .taken: "\(branch) is open in another worktree now, so it's back without a branch."
+        case .unknown: "Git couldn't switch it to \(branch), so it's back without a branch for now."
         }
     }
 
