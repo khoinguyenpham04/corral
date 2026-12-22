@@ -1,6 +1,7 @@
 // `corral-preview --live [folder]` drives the Disk tab in a real window, off screen, with real
 // clicks, typing and scrolling: what plain functions can't show. With a folder, it leaves a
-// picture of each step there. Exits 1 if anything isn't as it should be.
+// picture of each step there. Exits 1 if anything isn't as it should be, 2 if a step couldn't be
+// checked: with the screen locked, macOS gives tap gestures no clicks.
 import AppKit
 import CorralCore
 import CorralUI
@@ -47,7 +48,7 @@ func runLive(directory: URL?) -> Int32 {
         return view.subviews.lazy.compactMap { find(type, in: $0) }.first
     }
     /// A click at a point from the window's top left.
-    func click(_ x: CGFloat, _ y: CGFloat, count: Int = 1) {
+    func click(_ x: CGFloat, _ y: CGFloat, count: Int = 1, in window: NSWindow = window) {
         let at = NSPoint(x: x, y: window.frame.height - y)
         for clicks in 1...count {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -118,14 +119,24 @@ func runLive(directory: URL?) -> Int32 {
     }
     let y = listTop + 8 + model.list.offsets[target] - 9000 + 25
     expect(model.isChecked(chosen!, in: .tier(.ready)), "a row far down starts checked")
-    // A posted click now and then misses a tap gesture in a window that isn't in front, even on a
-    // bare view, so it gets three tries.
-    for _ in 0..<3 where model.isChecked(chosen!, in: .tier(.ready)) {
+    // A bare view first: if that gets no click either, a miss on the row would say nothing.
+    var bare = 0
+    let control = BenchWindow(contentRect: NSRect(x: -9000, y: -9000, width: 100, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    control.isReleasedWhenClosed = false
+    control.contentView = NSHostingView(rootView: Color.clear.contentShape(Rectangle()).onTapGesture { bare += 1 })
+    control.orderFrontRegardless()
+    spin(0.3)
+    click(50, 50, in: control)
+    spin(0.3)
+    control.close()
+    let tapsWork = bare == 1
+    if tapsWork {
         click(28 + 120, y)
-        spin(0.4)
+        spin(0.5)
+        expect(!model.isChecked(chosen!, in: .tier(.ready)), "a click on the row where it's drawn unchecks that one")
+    } else {
+        print("– not checked: a click on a row. A bare view gets no clicks either; is the screen locked?")
     }
-    spin(0.2)
-    expect(!model.isChecked(chosen!, in: .tier(.ready)), "a click on the row where it's drawn unchecks that one")
     picture("3-unchecked")
 
     // Off to the review, by the button, with a double-click.
@@ -188,5 +199,5 @@ func runLive(directory: URL?) -> Int32 {
     spin(0.6)
     picture("9-empty")
     window.orderOut(nil)
-    return failed == 0 ? 0 : 1
+    return failed > 0 ? 1 : tapsWork ? 0 : 2
 }
