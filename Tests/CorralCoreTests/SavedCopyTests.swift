@@ -342,6 +342,10 @@ struct SavedCopyTests {
         // By then git may have thrown away what was only ever staged.
         try meadow.git("-C", meadow.main, "gc", "-q", "--prune=now")
         try FileManager.default.removeItem(atPath: meadow.root + "/wt")
+        // What a hook does to a new worktree was done to this one long ago.
+        let hook = meadow.main + "/.git/hooks/post-checkout"
+        try meadow.write(".git/hooks/post-checkout", "#!/bin/sh\necho hooked > hooked.txt\n", in: meadow.main)
+        chmod(hook, 0o755)
 
         #expect(meadow.copies.restore(copy) == .onBranch)
         #expect(try meadow.state() == state)
@@ -775,6 +779,23 @@ struct SavedCopyTests {
         try manifest.write(toFile: folder + "/manifest.json", atomically: true, encoding: .utf8)
         #expect(meadow.copies.restore(copy) == .onBranch)
         #expect(meadow.read("sub/more.txt") == "more")
+    }
+
+    /// A restore stopped part way leaves a worktree locked with Corral's mark. Someone may have
+    /// used it since, so it's theirs to remove; once its folder is gone, it's in nobody's way.
+    @Test func aRestoreCutShortCanBeTriedAgain() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        #expect(try meadow.clean().trashed != nil)
+        try meadow.emptyTrash()
+        let copy = try meadow.copy()
+        try meadow.git("-C", meadow.main, "worktree", "add", "-q", "--lock", "--reason", SavedRestore.making + "x", meadow.path, "feature")
+        guard case let .failed(reason) = meadow.copies.restore(copy) else { Issue.record("made over a half-made worktree"); return }
+        #expect(reason.hasPrefix("Corral stopped part way"))
+        try FileManager.default.removeItem(atPath: meadow.path)
+        #expect(meadow.copies.restore(copy) == .onBranch)
+        #expect(meadow.read("notes.txt") == "notes")
+        #expect(try meadow.git("-C", meadow.main, "worktree", "list").split(separator: "\n").count == 2)
     }
 
     /// An entry Corral kept for the worktree, because a copy of the folder committed through it,

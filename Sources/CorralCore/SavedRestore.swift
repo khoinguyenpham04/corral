@@ -41,7 +41,7 @@ struct SavedRestore {
 
     /// What an entry is locked with while its worktree is being made, to tell it from one
     /// someone else makes there at the same moment.
-    private static let making = "Corral is making this worktree again from its copy, "
+    static let making = "Corral is making this worktree again from its copy, "
 
     private func make(_ manifest: SavedCopies.Manifest, from kept: String) -> SavedCopies.Restored {
         let copy = manifest.copy
@@ -146,7 +146,14 @@ struct SavedRestore {
         for name in names(in: common).sorted() {
             let admin = common + "/worktrees/" + name
             guard WorktreeTrash.pointsAt(admin, copy.path) else { continue }
-            guard let reason = WorktreeCatalog.read(admin + "/locked"), WorktreeTrash.isCorrals(reason) else {
+            let reason = WorktreeCatalog.read(admin + "/locked") ?? ""
+            // Left by a restore cut short, whose folder is gone again: it goes, unless someone
+            // worked in it since.
+            if reason.hasPrefix(Self.making), entries.unsaved(admin, copy.repoPath) == 0,
+               let staged = entries.staged(admin), copies.holds(staged, in: copy.folder), (try? FileManager.default.removeItem(atPath: admin)) != nil {
+                continue
+            }
+            guard WorktreeTrash.isCorrals(reason) || reason.hasPrefix(Self.making) else {
                 return "Git still has an entry for another worktree there. Run git worktree prune in \(Format.path(copy.repoPath)), then try again."
             }
             let away: String
