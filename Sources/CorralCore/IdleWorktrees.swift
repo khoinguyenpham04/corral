@@ -98,26 +98,30 @@ public enum WorktreeCatalog {
             guard let ids = try? FileManager.default.contentsOfDirectory(atPath: list) else { continue }
             let repoPath = Paths.name(common) == dotGit ? Paths.parent(common) : common
             for id in ids.sorted() {
-                let admin = list + "/" + id
-                guard let pointer = read(admin + "/gitdir"), !pointer.isEmpty else { continue }
-                let gitFile = Paths.normalize(pointer.hasPrefix("/") ? pointer : admin + "/" + pointer)
-                let root = Paths.parent(gitFile)
-                // A folder that's gone, or that moved and now belongs to another entry, isn't this one.
-                guard !seen.contains(root), adminDir(ofGitFile: gitFile).map({ same($0, admin) }) == true else { continue }
-                seen.insert(root)
-                let head = read(admin + "/HEAD") ?? ""
-                // A reftable repository's HEAD file is a stub; its branch shows once git is asked.
-                let named = head.hasPrefix("ref: refs/heads/") ? String(head.dropFirst("ref: refs/heads/".count)) : nil
-                let branch = named == ".invalid" ? nil : named
-                let info = WorktreeInfo(root: root, gitDir: admin, repoRoot: repoPath, kind: .worktree, branch: branch)
-                found.append(LinkedWorktree(
-                    path: root, adminDir: admin, repoPath: repoPath, repoName: info.repoName, name: info.displayName, branch: branch,
-                    detached: !head.hasPrefix("ref:"), locked: access(admin + "/locked", F_OK) == 0,
-                    hasSubmodules: isDirectory(admin + "/modules"), operation: operation(inAdmin: admin), manager: info.manager
-                ))
+                guard let worktree = worktree(admin: list + "/" + id, repoPath: repoPath), seen.insert(worktree.path).inserted else { continue }
+                found.append(worktree)
             }
         }
         return found
+    }
+
+    /// The worktree a repository's entry is for, as git's files say it is now. Nil when its
+    /// folder is gone, or moved and now belongs to another entry.
+    static func worktree(admin: String, repoPath: String) -> LinkedWorktree? {
+        guard let pointer = read(admin + "/gitdir"), !pointer.isEmpty else { return nil }
+        let gitFile = Paths.normalize(pointer.hasPrefix("/") ? pointer : admin + "/" + pointer)
+        let root = Paths.parent(gitFile)
+        guard adminDir(ofGitFile: gitFile).map({ same($0, admin) }) == true else { return nil }
+        let head = read(admin + "/HEAD") ?? ""
+        // A reftable repository's HEAD file is a stub; its branch shows once git is asked.
+        let named = head.hasPrefix("ref: refs/heads/") ? String(head.dropFirst("ref: refs/heads/".count)) : nil
+        let branch = named == ".invalid" ? nil : named
+        let info = WorktreeInfo(root: root, gitDir: admin, repoRoot: repoPath, kind: .worktree, branch: branch)
+        return LinkedWorktree(
+            path: root, adminDir: admin, repoPath: repoPath, repoName: info.repoName, name: info.displayName, branch: branch,
+            detached: !head.hasPrefix("ref:"), locked: access(admin + "/locked", F_OK) == 0,
+            hasSubmodules: isDirectory(admin + "/modules"), operation: operation(inAdmin: admin), manager: info.manager
+        )
     }
 
     /// The repository's git directory, from a linked worktree's `.git` file. A submodule's
@@ -136,7 +140,12 @@ public enum WorktreeCatalog {
             ("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
             ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect"),
         ]
-        return markers.first { access(admin + "/" + $0.0, F_OK) == 0 }?.1
+        if let marker = markers.first(where: { access(admin + "/" + $0.0, F_OK) == 0 }) { return marker.1 }
+        // Between two steps of a cherry-pick or revert of several commits there's no marker for
+        // the current one, only the list of what's left. Git removes it after the last.
+        guard isDirectory(admin + "/sequencer") else { return nil }
+        let next = read(admin + "/sequencer/todo")?.split(separator: "\n").first { !$0.hasPrefix("#") }?.split(separator: " ").first
+        return next == "revert" ? "revert" : "cherry-pick"
     }
 
     /// Where a worktree's `.git` file points: its entry in the repository.
@@ -155,6 +164,14 @@ public enum WorktreeCatalog {
             free(right)
         }
         return strcmp(left, right) == 0
+    }
+
+    /// The path with symlinks resolved, as FSEvents and `git worktree list` give it; itself when
+    /// there's nothing there.
+    static func resolved(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real)
     }
 
     static func read(_ path: String) -> String? {
@@ -245,7 +262,7 @@ public enum Hold: Codable, Sendable, Hashable {
         case let .inUse(name): "\(name) is working in it."
         case .hibernated: "A hibernated session belongs to it. Wake it, or remove it from Hibernated, first."
         case .locked: "It's locked with git worktree lock."
-        case .submodules: "Its submodules' history lives in git's entry for it, which would go with it. git worktree remove refuses these too."
+        case .submodules: "Its submodules hold history or files that git keeps nowhere else, and they'd go with it."
         case let .busy(operation): "It's in the middle of a \(operation). Finish or abort it first."
         case let .nested(path): "It holds another checkout, \(Format.path(path)), which would go with it."
         case .unchecked: "Git didn't answer, so Corral can't tell whether it holds unsaved work."
@@ -303,8 +320,7 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
     /// Nil until it's been measured.
     public var usage: DiskUsage?
     public var git: GitState?
-    /// Where its commit stands against the default branch. Nil until git has been asked, or
-    /// when there's no default branch to compare with.
+    /// Where its commit stands against the default branch. Nil until git has answered.
     public var landing: Landing?
     /// Why it stays where it is. Empty when moving it to the Trash loses nothing; only
     /// saveable holds (uncommitted changes) when it loses nothing once they're saved.
@@ -396,24 +412,64 @@ public enum IdleWorktrees {
         processes: [ProcessRecord], hibernated: [HibernationRecord], landings: [String: Landing] = [:],
         stale: Set<String> = [], progress: DiskReport.Progress? = nil
     ) -> DiskReport {
-        let processes = foreign(processes)
-        let items = worktrees.filter { !running.contains($0.path) }.map { worktree in
-            let entry = measured[worktree.path]
-            return IdleWorktree(
-                worktree: worktree, usage: entry?.usage, git: entry?.git, landing: landings[worktree.path],
-                holds: holds(worktree, usage: entry?.usage, git: entry?.git, processes: processes, hibernated: hibernated),
-                isStale: stale.contains(worktree.path)
-            )
-        }
-        let sorted = items.sorted { a, b in
-            switch (a.usage, b.usage) {
-            case let (left?, right?): left.freeable != right.freeable ? left.freeable > right.freeable : a.worktree.name < b.worktree.name
-            case (.some, nil): true
-            case (nil, .some): false
-            case (nil, nil): a.worktree.name < b.worktree.name
+        let occupied = Occupied(foreign(processes), hibernated)
+        // Biggest first, then the ones not measured yet, each by name.
+        let sorted = worktrees.filter { !running.contains($0.path) }
+            .map { (worktree: $0, size: measured[$0.path]?.usage.freeable) }
+            .sorted { a, b in
+                if a.size == b.size { return a.worktree.name < b.worktree.name }
+                guard let left = a.size, let right = b.size else { return a.size != nil }
+                return left > right
+            }
+            .map { worktree, _ in
+                let entry = measured[worktree.path]
+                return IdleWorktree(
+                    worktree: worktree, usage: entry?.usage, git: entry?.git, landing: landings[worktree.path],
+                    holds: holds(worktree, usage: entry?.usage, git: entry?.git, occupied: occupied),
+                    isStale: stale.contains(worktree.path)
+                )
+            }
+        return DiskReport(worktrees: sorted, progress: progress)
+    }
+
+    /// What's running and hibernated, by the folder it's in and every folder above that, so
+    /// asking who's in a worktree is one lookup however many processes there are.
+    struct Occupied {
+        private let processes: [ProcessRecord]
+        /// Where the first process listed in each folder is in the list.
+        private var first: [String: Int] = [:]
+        private var hibernated = Set<String>()
+
+        init(_ processes: [ProcessRecord], _ hibernated: [HibernationRecord]) {
+            self.processes = processes
+            for (index, process) in processes.enumerated() {
+                // Git's file-watching daemon quits by itself when its worktree goes.
+                guard let folder = process.cwd, first[folder] == nil, !process.args.contains("fsmonitor--daemon") else { continue }
+                first[folder] = index
+                // Once a folder is in, so is everything above it.
+                Self.eachParent(of: folder) { parent in
+                    guard first[parent] == nil else { return false }
+                    first[parent] = index
+                    return true
+                }
+            }
+            for record in hibernated where self.hibernated.insert(record.cwd).inserted {
+                Self.eachParent(of: record.cwd) { self.hibernated.insert($0).inserted }
             }
         }
-        return DiskReport(worktrees: sorted, progress: progress)
+
+        /// The process working in this folder or below it, if any.
+        func process(in folder: String) -> ProcessRecord? { first[folder].map { processes[$0] } }
+
+        func hasHibernated(in folder: String) -> Bool { hibernated.contains(folder) }
+
+        private static func eachParent(of folder: String, _ visit: (String) -> Bool) {
+            var rest = folder[...]
+            while let slash = rest.lastIndex(of: "/"), slash != rest.startIndex {
+                rest = rest[..<slash]
+                guard visit(String(rest)) else { return }
+            }
+        }
     }
 
     /// Everything that keeps a worktree where it is. Git's answer counts only once it has one.
@@ -421,21 +477,24 @@ public enum IdleWorktrees {
         _ worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, processes: [ProcessRecord], hibernated: [HibernationRecord],
         running: [String: String] = [:]
     ) -> [Hold] {
+        holds(worktree, usage: usage, git: git, occupied: Occupied(processes, hibernated), running: running)
+    }
+
+    static func holds(
+        _ worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, occupied: Occupied, running: [String: String] = [:]
+    ) -> [Hold] {
         var holds: [Hold] = []
         if let what = running[worktree.path] { holds.append(.inUse(what)) }
         if let git {
-            if !git.answered { holds.append(.unchecked) }
+            if !git.answered || git.hasUnknownChanges { holds.append(.unchecked) }
             if let changes = git.changes, changes > 0 { holds.append(.changes(changes)) }
             if let commits = git.unsavedCommits, commits > 0 { holds.append(.unsavedCommits(commits)) }
             if let bytes = git.changedBytes, bytes > GitState.saveLimit { holds.append(.tooBigToSave(bytes)) }
         }
-        // Git's file-watching daemon quits by itself when its worktree goes.
-        if let process = processes.first(where: { ($0.cwd.map { Paths.contains(worktree.path, $0) } ?? false) && !$0.args.contains("fsmonitor--daemon") }) {
-            holds.append(.inUse(process.executable))
-        }
-        if hibernated.contains(where: { Paths.contains(worktree.path, $0.cwd) }) { holds.append(.hibernated) }
+        if let process = occupied.process(in: worktree.path) { holds.append(.inUse(process.executable)) }
+        if occupied.hasHibernated(in: worktree.path) { holds.append(.hibernated) }
         if worktree.locked { holds.append(.locked) }
-        if worktree.hasSubmodules { holds.append(.submodules) }
+        if worktree.hasSubmodules || git?.hasSubmoduleFiles == true { holds.append(.submodules) }
         if let operation = worktree.operation { holds.append(.busy(operation)) }
         if let nested = usage?.nested.first { holds.append(.nested(nested)) }
         if usage?.incomplete == true { holds.append(.unreadable) }

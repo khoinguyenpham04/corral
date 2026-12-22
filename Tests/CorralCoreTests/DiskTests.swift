@@ -283,7 +283,7 @@ struct IdleReportTests {
     func measured(_ megabytes: UInt64, changes: Int? = 0, commits: Int? = 0, edited: TimeInterval = -3 * 86_400, nested: [String] = []) -> WorktreeStore.Measured {
         WorktreeStore.Measured(
             usage: DiskUsage(allocated: megabytes << 22, freeable: megabytes << 20, files: 10, lastEdited: Self.now.addingTimeInterval(edited), nested: nested),
-            git: GitState(changes: changes, unsavedCommits: commits, checkedAt: Self.now), measuredAt: Self.now, signature: ""
+            git: GitState(changes: changes, unsavedCommits: commits, changedBytes: changes.map { UInt64($0) << 10 }, checkedAt: Self.now), measuredAt: Self.now, signature: ""
         )
     }
 
@@ -412,11 +412,17 @@ struct ReflogTests {
 }
 
 struct SavedChangesTests {
-    /// Paths from `git status --porcelain -z`: a rename by its new name, the old one skipped.
-    @Test func readsChangedPathsFromPorcelain() {
-        let output = " M edited.txt\0R  renamed.txt\0original.txt\0?? dir/with space.txt\0A  new\0"
-        #expect(WorktreeGit.changedPaths(inPorcelain: output) == ["edited.txt", "renamed.txt", "dir/with space.txt", "new"])
-        #expect(WorktreeGit.changedPaths(inPorcelain: "").isEmpty)
+    /// What `git status --porcelain -z --no-renames` says about each path.
+    @Test func readsChangesFromPorcelain() {
+        func change(_ path: String, isNew: Bool = false, isDeleted: Bool = false, isStaged: Bool = false) -> WorktreeGit.Change {
+            WorktreeGit.Change(path: path, isNew: isNew, isDeleted: isDeleted, isStaged: isStaged)
+        }
+        let output = " M edited.txt\0D  gone.txt\0 D missing.txt\0?? dir/with space.txt\0A  new\0AD undone\0"
+        #expect(WorktreeGit.changes(inPorcelain: output) == [
+            change("edited.txt"), change("gone.txt", isDeleted: true, isStaged: true), change("missing.txt", isDeleted: true),
+            change("dir/with space.txt", isNew: true), change("new", isStaged: true), change("undone", isDeleted: true, isStaged: true),
+        ])
+        #expect(WorktreeGit.changes(inPorcelain: "").isEmpty)
     }
 
     /// Ref names keep to what git allows, whatever the folder is called.
@@ -489,7 +495,7 @@ struct WorktreeTrashTests {
         processes: [ProcessRecord] = [], running: [String: String] = [:], bin: String = "Trash/.Trash",
         entries: WorktreeTrash.Entries = WorktreeTrashTests.entries()
     ) -> WorktreeTrash.Result {
-        let answer = GitState(changes: changes, unsavedCommits: 0, checkedAt: Date())
+        let answer = GitState(changes: changes, unsavedCommits: 0, changedBytes: UInt64(changes) << 10, checkedAt: Date())
         let checked = WorktreeTrash.check(items, dotGit: Sandbox.dotGit) { _ in answer }
         let folder = sandbox.root + "/" + bin
         return WorktreeTrash.move(
@@ -856,7 +862,7 @@ struct WorktreeMonitorTests {
         #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(3601)) == (Subprocess.git != nil))
         // Once git has answered, FSEvents catches changes in the app, so a measurement holds for a week.
         var answered = entry
-        answered.git = GitState(changes: 0, unsavedCommits: 0, checkedAt: now)
+        answered.git = GitState(changes: 0, unsavedCommits: 0, work: 0, checkedAt: now)
         #expect(!monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(86_401)))
         #expect(monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(7 * 86_400 + 1)))
         try sandbox.file("meadow/.claude/worktrees/iframe-block/README.md", "new at the top")
