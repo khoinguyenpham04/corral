@@ -19,13 +19,14 @@ private final class Meadow {
         return Subprocess.run(git, ["init", "-q", sandbox.root + "/probe"], timeout: 20) != nil
     }()
 
-    init(_ files: [String: String] = ["README.md": "read me\n"]) throws {
+    init(_ files: [String: String] = ["README.md": "read me\n"], root: String? = nil) throws {
         sandbox = try Sandbox()
-        let real = try #require(realpath(sandbox.root, nil))
-        root = String(cString: real)
+        if let root { try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true) }
+        let real = try #require(realpath(root ?? sandbox.root, nil))
+        self.root = String(cString: real)
         free(real)
         try git("init", "-q", "-b", "main", main)
-        for (path, text) in files { try sandbox.file("meadow/" + path, text) }
+        for (path, text) in files { try write(path, text, in: main) }
         try git("-C", main, "add", "-A")
         try git("-C", main, "commit", "-q", "-m", "init")
         try git("-C", main, "worktree", "add", "-q", path, "-b", "feature")
@@ -44,7 +45,11 @@ private final class Meadow {
         return try #require(Subprocess.run(git, ["-C", path] + arguments, timeout: 30), "git \(arguments.joined(separator: " "))")
     }
 
-    func write(_ file: String, _ text: String) throws { try sandbox.file("wt/feature/" + file, text) }
+    func write(_ file: String, _ text: String) throws { try write(file, text, in: path) }
+    func write(_ file: String, _ text: String, in folder: String) throws {
+        try FileManager.default.createDirectory(atPath: Paths.parent(folder + "/" + file), withIntermediateDirectories: true)
+        try text.write(toFile: folder + "/" + file, atomically: false, encoding: .utf8)
+    }
     func read(_ file: String) -> String? { try? String(contentsOfFile: path + "/" + file, encoding: .utf8) }
     func remove(_ file: String) throws { try FileManager.default.removeItem(atPath: path + "/" + file) }
     func exists(_ path: String) -> Bool { Found.at(path) != .missing }
@@ -211,10 +216,13 @@ struct SavePlanTests {
         chmod(meadow.path + "/notes.txt", 0o644)
         #expect(try SavePlan.plan(for: meadow.worktree())?.files.count == 1)
 
-        try meadow.write("secret/key", "key")
-        chmod(meadow.path + "/secret", 0)
-        #expect(try SavePlan.plan(for: meadow.worktree()) == nil)
-        chmod(meadow.path + "/secret", 0o755)
+        // One git ignores, and one it leaves out of its list without a word.
+        for folder in ["secret", "drafts"] {
+            try meadow.write(folder + "/key", "key")
+            chmod(meadow.path + "/" + folder, 0)
+            #expect(try SavePlan.plan(for: meadow.worktree()) == nil, "\(folder)")
+            chmod(meadow.path + "/" + folder, 0o755)
+        }
 
         // An ignored repository, then one git status lists.
         for folder in ["vendor/lib", "lib"] {
@@ -501,6 +509,12 @@ struct SavedCopyTests {
             _ = try meadow.clean(crashAfter: step, meanwhile: { try meadow.write("late.txt", "late\n") })
         }
         #expect(meadow.saved().count == 1)
+        if step == .found, let name = meadow.store.trashed.first?.saved {
+            // The last look had got part way too: files copied, and the manifest not written yet.
+            for file in ["files/late.txt", "incoming", "manifest.new", "objects"] {
+                try meadow.write(name + "/" + file, "half", in: meadow.copies.folder.path)
+            }
+        }
         // Twice: what one look leaves, the next leaves alone.
         WorktreeTrash.settle(store: meadow.store)
         let records = meadow.store.trashed
@@ -534,6 +548,57 @@ struct SavedCopyTests {
         #expect(try meadow.state() == state)
         #expect(try meadow.files(dated: false) == files)
         #expect(!(try meadow.git("-C", meadow.main, "worktree", "list", "--porcelain")).contains("locked"))
+    }
+
+    /// When the last look can't be finished after a crash either, it's tried again later, and the
+    /// worktree waits in the Trash with everything in it.
+    @Test func anUnfinishedLookIsTriedAgain() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        #expect(throws: Meadow.Crash.self) {
+            _ = try meadow.clean(crashAfter: .trashed, meanwhile: {
+                try meadow.write("late.txt", "late")
+                chmod(meadow.path + "/late.txt", 0)
+            })
+        }
+        let now = Date()
+        WorktreeTrash.settle(store: meadow.store, entries: .git, now: now)
+        let waiting = try #require(meadow.store.trashed.first)
+        #expect(waiting.unfinished == true && waiting.retryAt != nil && waiting.parked == true)
+        chmod(waiting.trashedPath + "/late.txt", 0o644)
+        WorktreeTrash.settle(store: meadow.store, entries: .git, now: now.addingTimeInterval(60))
+        #expect(meadow.store.trashed == [waiting])
+        WorktreeTrash.settle(store: meadow.store, entries: .git, now: now.addingTimeInterval(16 * 60))
+        #expect(meadow.store.trashed.first?.unfinished == nil && meadow.store.trashed.first?.retryAt == nil)
+        #expect(try meadow.savedText("late.txt") == "late")
+    }
+
+    /// The next clean-up of a worktree puts right what a crash left of the last one first.
+    @Test func cleansUpAgainRightAfterACrash() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        let item = try meadow.item()
+        #expect(throws: Meadow.Crash.self) { _ = try meadow.clean(crashAfter: .renamed) }
+        let trashed = try #require(try meadow.clean(WorktreeTrash.Checked(item: item)).trashed)
+        #expect(meadow.store.trashed.map(\.id) == [trashed.id])
+        #expect(meadow.saved() == [trashed.saved])
+    }
+
+    /// While the app or the command line is half way through something, the other waits.
+    @Test func oneAtATimeAcrossProcesses() throws {
+        let sandbox = try Sandbox()
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        WorktreeTrash.settle(store: store)
+        let other = open(sandbox.root + "/Corral/.trash.lock", O_RDWR)
+        #expect(other >= 0 && flock(other, LOCK_EX | LOCK_NB) == 0)
+        let settled = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            WorktreeTrash.settle(store: store)
+            settled.signal()
+        }
+        #expect(settled.wait(timeout: .now() + 0.3) == .timedOut)
+        close(other)
+        #expect(settled.wait(timeout: .now() + 20) == .success)
     }
 
     /// The same for coming back: stopped between the entry's return and the copy's end.
@@ -769,6 +834,53 @@ struct SavedCopyTests {
         for copy in meadow.copies.list() { #expect(meadow.copies.restore(copy) == .onBranch) }
         #expect(meadow.read("notes.txt") == "one")
         #expect(try String(contentsOfFile: meadow.root + "/other/feature/notes.txt", encoding: .utf8) == "two")
+    }
+
+    /// Two spellings of one name are one file on most Macs' disks, and one copy is enough. (On a
+    /// disk where they're two files, see `aDiskOfItsOwn`.)
+    @Test func twoSpellingsOfOneFileAreOneCopy() throws {
+        let meadow = try Meadow(["Read.txt": "1\n"])
+        try meadow.write("Read.txt", "2\n")
+        var contents = try #require(WorktreeContents.read(meadow.worktree()))
+        var other = contents.plan.files[0]
+        other.path = "read.txt"
+        contents.plan.files.append(other)
+        #expect(try meadow.copies.save(meadow.worktree(), id: UUID(), branch: nil, commit: "c", contents: contents) != nil)
+    }
+
+    /// A repository on another disk, one that tells upper from lower case: copies are whole
+    /// copies then, and two files the Saved folder can't hold side by side keep the worktree.
+    /// Runs where CORRAL_TEST_DISK names such a disk:
+    /// hdiutil create -size 64m -fs 'Case-sensitive APFS' -volname corral-test -attach /tmp/corral-test.dmg
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CORRAL_TEST_DISK"] != nil)) func aDiskOfItsOwn() throws {
+        let disk = try #require(ProcessInfo.processInfo.environment["CORRAL_TEST_DISK"])
+        let meadow = try Meadow([".gitignore": ".env\n", "a.txt": "1\n"], root: disk + "/corral-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(atPath: meadow.root) }
+        let store = WorktreeStore(url: URL(fileURLWithPath: meadow.sandbox.root + "/Corral/worktrees.json"))
+        func clean() throws -> WorktreeTrash.Outcome {
+            WorktreeTrash.clean(
+                WorktreeTrash.Checked(item: try meadow.item()), store: store, copies: SavedCopies(beside: store), dotGit: ".git", entries: .git,
+                trash: { url in Result { try meadow.moveToTrash(url) } }, after: { _ in }
+            )
+        }
+        try meadow.write("a.txt", "2\n")
+        try meadow.write(".env", "SECRET=1\n")
+        try FileManager.default.createSymbolicLink(atPath: meadow.path + "/link", withDestinationPath: "a.txt")
+        try meadow.write("Notes.txt", "one")
+        try meadow.write("notes.txt", "two, and longer")
+        #expect(try clean().kept?.reason == WorktreeTrash.saveFailedReason)
+        #expect(SavedCopies(beside: store).list().isEmpty)
+        try meadow.remove("Notes.txt")
+        let (state, files) = try (meadow.state(), meadow.files(dated: false))
+        #expect(try clean().trashed != nil)
+        try FileManager.default.removeItem(atPath: meadow.root + "/.Trash")
+        WorktreeTrash.settle(store: store)
+        #expect(store.trashed.isEmpty)
+        let copy = try #require(SavedCopies(beside: store).list().first)
+        #expect(SavedCopies(beside: store).restore(copy) == .onBranch)
+        #expect(try meadow.state() == state)
+        #expect(try meadow.files(dated: false) == files)
+        #expect(copy.plan.files.allSatisfy { Found.at(meadow.path + "/" + $0.path).stamp?.matches($0) == true })
     }
 
     /// Staged changes made in a copy of the folder aren't in the saved copy, so they keep the

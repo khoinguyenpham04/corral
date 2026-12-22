@@ -30,6 +30,23 @@ enum Found: Equatable {
         default: nil
         }
     }
+
+    /// Whether the file found at a path is spelled that way on disk. Most Macs' disks find
+    /// "readme.md" at "README.md" too.
+    static func isSpelled(_ path: String, in root: String) -> Bool {
+        var list = attrlist()
+        list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_FULLPATH)
+        var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX) * 3)
+        guard getattrlist(root + "/" + path, &list, &buffer, buffer.count, UInt32(FSOPT_NOFOLLOW)) == 0 else { return true }
+        let full = buffer.withUnsafeBytes { bytes in
+            let start = 4 + Int(bytes.loadUnaligned(fromByteOffset: 4, as: Int32.self))
+            let length = Int(bytes.loadUnaligned(fromByteOffset: 8, as: UInt32.self))
+            guard start + length <= bytes.count, length > 0 else { return "/" + path }
+            return String(decoding: bytes[start..<start + length - 1], as: UTF8.self)
+        }
+        return full.hasSuffix("/" + path)
+    }
 }
 
 /// Enough about a file to tell whether it has changed since.

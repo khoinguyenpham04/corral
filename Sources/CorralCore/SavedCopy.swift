@@ -350,13 +350,22 @@ public struct SavedCopies: Sendable {
             unlink(incoming)
             let isCopied = FileCopy.copy(source, to: incoming)
             guard Found.at(source) == before else { continue }
-            guard isCopied, Found.at(incoming).stamp?.bytes == stamp.bytes, rename(incoming, path + "/files/" + file.path) == 0 else { break }
+            guard isCopied, Found.at(incoming).stamp?.bytes == stamp.bytes, put(incoming, at: file.path, in: path + "/files") else { break }
             var file = file
             (file.bytes, file.seconds, file.nanoseconds) = (stamp.bytes, stamp.seconds, stamp.nanoseconds)
             return .kept(file)
         }
         unlink(incoming)
         return .failed
+    }
+
+    /// Moves a new copy to its place, over an older copy of the same file. Not over another
+    /// file's: on a disk that tells "a" from "A" those are two files, and here they'd be one.
+    private func put(_ incoming: String, at path: String, in folder: String) -> Bool {
+        let place = folder + "/" + path
+        if WorktreeTrash.exclusiveRename(incoming, place) { return true }
+        guard Found.isSpelled(path, in: folder) || FileManager.default.contentsEqual(atPath: incoming, andPath: place) else { return false }
+        return rename(incoming, place) == 0
     }
 
     /// Copies what's staged out of git, for the files where that's neither what's committed nor
@@ -387,8 +396,9 @@ public struct SavedCopies: Sendable {
             guard Self.isInside(entry.path), let content = contents[entry.object],
                   FileCopy.makeFolders(for: entry.place, under: path, like: path)
             else { return false }
-            unlink(path + "/" + entry.place)
-            return FileCopy.write(content, to: path + "/" + entry.place)
+            let incoming = path + "/incoming"
+            unlink(incoming)
+            return FileCopy.write(content, to: incoming) && put(incoming, at: entry.place, in: path)
         }
     }
 

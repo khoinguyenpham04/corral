@@ -184,7 +184,7 @@ struct Output {
             )
         }
         line("")
-        line(dim("Bring one back with ") + bold("corral restore NAME") + dim(". Copies are in " + Format.path(folder.path)))
+        line(dim("Bring one back by its name or ID with ") + bold("corral restore NAME") + dim(". Copies are in " + Format.path(folder.path)))
     }
 
     /// Idle worktrees in their tiers, ready first, each biggest first by what moving it to the

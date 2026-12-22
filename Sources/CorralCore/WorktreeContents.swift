@@ -10,13 +10,24 @@ struct WorktreeContents: Equatable, Sendable {
     /// didn't answer, when something in it can't be read, or when one of its changes is a whole
     /// repository: then nobody can say what a copy would have to hold.
     static func read(_ worktree: LinkedWorktree, withIndex: Bool = true) -> WorktreeContents? {
-        guard let git = Subprocess.git, let changes = WorktreeGit.changes(of: worktree) else { return nil }
+        guard let git = Subprocess.git else { return nil }
         let at = ["-C", worktree.path, "-c", "core.fsmonitor=false"]
-        guard let tracked = Subprocess.run(git, at + ["ls-files", "-v", "-z"], timeout: 30),
-              let ignored = Subprocess.run(
-                  git, at + ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], timeout: 60
-              )
-        else { return nil }
+        nonisolated(unsafe) var lists: (changes: [WorktreeGit.Change]?, tracked: String?, ignored: Data?)
+        DispatchQueue.concurrentPerform(iterations: 3) { index in
+            switch index {
+            case 0: lists.changes = WorktreeGit.changes(of: worktree)
+            case 1: lists.tracked = Subprocess.run(git, at + ["ls-files", "-v", "-z"], timeout: 30)
+            default:
+                // Git leaves out a folder it can't read and says so only here, in the user's
+                // language unless told otherwise.
+                guard let result = Subprocess.runData(
+                    git, at + ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], withErrors: true,
+                    environment: ["LC_ALL": "C"], timeout: 60
+                ), result.status == 0, result.errors.range(of: Data("could not open directory".utf8)) == nil else { return }
+                lists.ignored = result.output
+            }
+        }
+        guard let changes = lists.changes, let tracked = lists.tracked, let ignored = lists.ignored else { return nil }
 
         var gathering = Gathering(root: worktree.path, tracked: tracked.utf8.split(separator: 0))
         for change in changes {
@@ -24,7 +35,7 @@ struct WorktreeContents: Equatable, Sendable {
         }
         guard gathering.addHidden() else { return nil }
         let changed = gathering.files
-        for path in ignored.utf8.split(separator: 0) {
+        for path in ignored.split(separator: 0) {
             guard gathering.addIgnored(String(decoding: path, as: UTF8.self)) else { return nil }
         }
         let (kept, leftOut) = Gathering.sort(ignored: gathering.ignored, changed: changed)
@@ -86,7 +97,7 @@ struct WorktreeContents: Equatable, Sendable {
                 // Deleted as far as git goes and still there: taken out of git with
                 // `git rm --cached`, or renamed to the same name in other capitals, when what's
                 // found is the new file and git lists that one too.
-                if change.isDeleted, !Self.isSpelled(change.path, in: root) {
+                if change.isDeleted, !Found.isSpelled(change.path, in: root) {
                     gone(change.path)
                 } else {
                     keep(change.path, stamp, change.isNew ? .new : .changed)
@@ -175,23 +186,6 @@ struct WorktreeContents: Equatable, Sendable {
             let answer = tracked.contains { $0.dropFirst(2).starts(with: prefix) }
             tracksFilesIn[folder] = answer
             return answer
-        }
-
-        /// Whether the file found at a path is spelled that way on disk. Most Macs' disks find
-        /// "readme.md" at "README.md" too.
-        private static func isSpelled(_ path: String, in root: String) -> Bool {
-            var list = attrlist()
-            list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-            list.commonattr = attrgroup_t(ATTR_CMN_FULLPATH)
-            var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX) * 3)
-            guard getattrlist(root + "/" + path, &list, &buffer, buffer.count, UInt32(FSOPT_NOFOLLOW)) == 0 else { return true }
-            let full = buffer.withUnsafeBytes { bytes in
-                let start = 4 + Int(bytes.loadUnaligned(fromByteOffset: 4, as: Int32.self))
-                let length = Int(bytes.loadUnaligned(fromByteOffset: 8, as: UInt32.self))
-                guard start + length <= bytes.count, length > 0 else { return "/" + path }
-                return String(decoding: bytes[start..<start + length - 1], as: UTF8.self)
-            }
-            return full.hasSuffix("/" + path)
         }
 
         /// Ignored files small enough to keep, and those too big. A database's log goes where

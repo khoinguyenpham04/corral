@@ -218,30 +218,37 @@ public enum WorktreeTrash {
         var worktree = item.worktree
         let admin = worktree.adminDir
         // Still the worktree it was: its .git file and its entry name each other.
-        look.identity = FolderIdentity(worktree.path)
-        guard let identity = look.identity, pointsAt(admin, worktree.path),
+        guard Found.at(worktree.path) == .folder, pointsAt(admin, worktree.path),
               WorktreeCatalog.adminDir(ofGitFile: worktree.path + "/" + dotGit).map({ WorktreeCatalog.same($0, admin) }) == true
         else {
             look.problem = "It's no longer a worktree of \(worktree.repoName) there."
+            return look
+        }
+        look.identity = FolderIdentity(worktree.path)
+        guard let identity = look.identity else {
+            look.problem = Hold.untrackable.reason
             return look
         }
         if let before = known?.identity, before != identity {
             look.problem = "Another worktree is there now, so Corral has to look at it again first."
             return look
         }
-        look.nested = isUnchanged ? known?.nested : nil
-        if look.nested == nil {
-            look.nested = DiskScanner.measure(worktree.path, dotGit: dotGit, gitDirs: worktree.gitDirs, sizes: false)?.nested
-        }
-        guard let nested = look.nested else {
-            look.problem = "Corral couldn't look in every folder inside it, so it can't tell what else would go with it."
-            return look
-        }
         // The commit before the files: whatever is committed after this shows when it's looked at again.
         look.commit = entries.head(admin)
         let state = entries.state(admin)
-        let git = entries.work(worktree)
-        look.contents = entries.contents(worktree)
+        nonisolated(unsafe) var (nested, git, contents) = (isUnchanged ? known?.nested : nil, nil as GitState?, nil as WorktreeContents?)
+        DispatchQueue.concurrentPerform(iterations: 3) { [worktree] index in
+            switch index {
+            case 0: nested = nested ?? DiskScanner.measure(worktree.path, dotGit: dotGit, gitDirs: worktree.gitDirs, sizes: false)?.nested
+            case 1: git = entries.work(worktree)
+            default: contents = entries.contents(worktree)
+            }
+        }
+        (look.nested, look.contents) = (nested, contents)
+        guard let nested else {
+            look.problem = "Corral couldn't look in every folder inside it, so it can't tell what else would go with it."
+            return look
+        }
 
         worktree.locked = access(admin + "/locked", F_OK) == 0
         worktree.hasSubmodules = WorktreeCatalog.isDirectory(admin + "/modules")
@@ -313,6 +320,8 @@ public enum WorktreeTrash {
         trash: (URL) -> Swift.Result<URL, any Error>, after: (Step) throws -> Void
     ) rethrows -> Outcome {
         try locked(store) {
+            // What a crash left half done is put right first: it may be this very worktree.
+            if store.trashed.contains(where: { $0.unfinished == true }) { settle(store: store, entries: entries, dotGit: dotGit) }
             let look = look(
                 at: checked.item, known: checked, isUnchanged: !changed, processes: IdleWorktrees.foreign(processes), running: running,
                 hibernated: hibernated, dotGit: dotGit, entries: entries

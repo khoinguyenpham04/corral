@@ -54,13 +54,14 @@ enum Subprocess {
     }
 
     /// Like `runStatus`, for output that isn't text. With `output`, what it writes goes straight
-    /// into that file instead. `grace` is how long to wait, once it has exited, for everything it
-    /// started to let go of its output: past that there's no telling whether all of it arrived,
-    /// so it counts as no answer.
+    /// into that file instead. What it complains about is only read when `withErrors` asks for
+    /// it. `grace` is how long to wait, once it has exited, for everything it started to let go
+    /// of its output: past that there's no telling whether all of it arrived, so it counts as no
+    /// answer.
     static func runData(
-        _ path: String, _ arguments: [String], input: Data? = nil, output: FileHandle? = nil, environment extra: [String: String] = [:],
-        timeout: TimeInterval, grace: TimeInterval = 5
-    ) -> (status: Int32, output: Data)? {
+        _ path: String, _ arguments: [String], input: Data? = nil, output: FileHandle? = nil, withErrors: Bool = false,
+        environment extra: [String: String] = [:], timeout: TimeInterval, grace: TimeInterval = 5
+    ) -> (status: Int32, output: Data, errors: Data)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
@@ -82,7 +83,8 @@ enum Subprocess {
         process.qualityOfService = caller == .background ? .utility : caller
         let pipe = output == nil ? Pipe() : nil
         if let output { process.standardOutput = output } else { process.standardOutput = pipe }
-        process.standardError = FileHandle.nullDevice
+        let errors = withErrors ? Pipe() : nil
+        if let errors { process.standardError = errors } else { process.standardError = FileHandle.nullDevice }
         let stdin = input.map { _ in Pipe() }
         process.standardInput = stdin ?? FileHandle.nullDevice
         // Told the moment it exits, rather than looking every so often.
@@ -98,8 +100,11 @@ enum Subprocess {
                 try? handle.close()
             }
         }
-        let reader = pipe.map { Reader($0) }
-        defer { reader?.stop() }
+        let readers = (output: pipe.map { Reader($0) }, errors: errors.map { Reader($0) })
+        defer {
+            readers.output?.stop()
+            readers.errors?.stop()
+        }
         if exited.wait(timeout: .now() + timeout) == .timedOut {
             // Gone before this returns, so whoever tidies up after it isn't racing it.
             process.terminate()
@@ -109,8 +114,10 @@ enum Subprocess {
             }
             return nil
         }
-        guard let reader else { return (process.terminationStatus, Data()) }
-        return reader.finish(within: grace).map { (process.terminationStatus, $0) }
+        guard let written = readers.output.map({ $0.finish(within: grace) }) ?? Data(),
+              let complaints = readers.errors.map({ $0.finish(within: grace) }) ?? Data()
+        else { return nil }
+        return (process.terminationStatus, written, complaints)
     }
 
     /// Reads what a command writes while it runs, so a full pipe can never stall it. On a thread
