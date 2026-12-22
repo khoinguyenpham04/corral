@@ -2,14 +2,17 @@
 
 ## Unreleased
 
-Cleaning up many worktrees at once, without losing anything.
+Clean up many worktrees at once, see what's in them first, and get any of them back.
 
-- **Ready, Review and Keeping.** The Disk tab sorts idle worktrees by whether they're done. Ready ones are merged into the main branch, squash and rebase merges included, and untouched for a day. Review ones have commits main doesn't, or were edited today. Keeping ones hold something Corral won't move. Sections fold, and rows group by repository.
-- **Clean up.** Ready worktrees come checked; uncheck any to keep, then Clean up moves the rest to the Trash in two clicks.
-- **Uncommitted changes are saved, not a reason to stay.** Right before a worktree moves, its changes and new files go to git under `refs/corral/saved/`, shaped like a stash, so `git stash apply <ref>` brings them back after the Trash is emptied. `corral log` and Activity show each ref. More than 100 MB of new files still keeps a worktree, since saving them would take back what moving it frees.
+- **Ready, Review and Keeping.** The Disk tab sorts idle worktrees by whether they're finished. Ready ones have every commit in the main branch, squash and rebase merges included, nothing uncommitted but files tools leave behind, and no edits for a day. Anything else Corral could move is under Review with the reason, and starts unticked. Keeping ones hold something Corral won't move.
+- **See what's in them first.** Clean up opens a page that lists every worktree you picked, with its size and the work in it. Corral looks at each one again while you read, and says so when one has to stay.
+- **Your work is copied before a worktree moves.** Changed and new files, what's staged, and ignored files up to 5 MB, like `.env`, go to a folder of Corral's own, outside the repository. They used to go to the Trash with the worktree. If something can't be copied, the worktree stays.
+- **Recently cleaned up.** Put a worktree back from the Trash, or make it again from its copy after the Trash is emptied: branch, files and staged changes. `corral saved` and `corral restore` do the same.
+- **Made for a lot of worktrees.** Search, sort, and tick a repository at a time. Your ticks stay as you left them.
 - **Named by their session.** Rows show the title of the Claude Code session that worked in the worktree instead of a generated folder name.
-- **Measured when they change.** Corral watches idle worktrees with FSEvents, including changes made while it was quit, and measures one again a minute and a half after it goes quiet, instead of every worktree once a day.
-- `corral disk` sorts the same way and says which branches are merged.
+- **Always current.** Corral hears changes in idle worktrees, commits and new worktrees included, and checks that it's still hearing them. A worktree that has just changed is never Ready until Corral has looked at it again.
+- `corral disk` sorts the same way and asks git each time.
+- Uninstalling keeps the copies of your worktrees and says where they are.
 - Fixed: running many git commands at once could hang waiting for a thread to read their output.
 
 ## 0.4.0
