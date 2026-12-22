@@ -227,7 +227,10 @@ final class AppStore {
     /// Idle worktrees and their sizes, and the disk's free space, on screen when the panel is.
     private func publishDisk() {
         guard panelVisible, !demo else { return }
-        let report = worktrees.report(snapshot: latest, processes: processes, hibernated: model.hibernated) ?? (looked ? DiskReport(worktrees: []) : nil)
+        // Most of what runs on a Mac sits in / and can't be in a worktree. Leaving that out keeps
+        // looking for who's in each of a thousand worktrees quick.
+        let placed = processes.filter { $0.cwd.map { $0 != "/" } ?? false }
+        let report = worktrees.report(snapshot: latest, processes: placed, hibernated: model.hibernated) ?? (looked ? DiskReport(worktrees: []) : nil)
         if report != model.disk { model.disk = report }
         pruneChoices()
         if volumeCheckedAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true {

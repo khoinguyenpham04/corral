@@ -25,7 +25,7 @@ private func spin(_ seconds: Double) {
 func panelWindow(_ model: PanelModel) -> NSWindow {
     let host = NSHostingView(rootView: PanelHost(model: model, dismiss: {}))
     host.sizingOptions = []
-    let window = BenchWindow(contentRect: NSRect(x: -9000, y: -9000, width: Metrics.panelWidth + 56, height: 1100), styleMask: [.borderless], backing: .buffered, defer: false)
+    let window = BenchWindow(contentRect: NSRect(x: -9000, y: -9000, width: Metrics.panelWidth + 56, height: 1100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
     return window
@@ -41,8 +41,10 @@ private func process(_ index: Int) -> ProcessRecord {
     )
 }
 
-final class BenchWindow: NSWindow {
+/// The kind of window the panel is in, which taps need, far off any screen.
+final class BenchWindow: NSPanel {
     override var canBecomeKey: Bool { true }
+    override var isKeyWindow: Bool { true }
     override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
 }
 
@@ -52,7 +54,9 @@ func runBench() {
     NSApp.setActivationPolicy(.accessory)
     let suite = "io.github.khoinguyenpham04.corral.bench"
     let defaults = UserDefaults(suiteName: suite)!
-    for count in [15, 100, 1000] {
+    // `--bench grow` only keeps one size changing, to attach a profiler to.
+    let growing = CommandLine.arguments.contains("grow")
+    for count in growing ? [100] : [15, 100, 1000] {
         defaults.removePersistentDomain(forName: suite)
         let start = Date()
         let model = PanelModel(settings: CorralSettings(defaults: defaults), now: start)
@@ -81,6 +85,17 @@ func runBench() {
             return CACurrentMediaTime() - began
         }
         let first = show()
+        if growing {
+            var report = report
+            for _ in 0..<20 {
+                withAnimation(Motion.data) {
+                    report.worktrees[0].usage?.freeable += 50 << 20
+                    model.disk = report
+                }
+                spin(1)
+            }
+            return
+        }
         spin(2.5)
         var again: [Double] = []
         for _ in 0..<5 {
@@ -140,6 +155,7 @@ func runBench() {
         for _ in 0..<20 { _ = DiskList(report, now: start, query: "billing") }
         let searching = (CACurrentMediaTime() - began) / 20
 
+        setlinebuf(stdout)
         print("""
         \(count) worktrees
           open, first time     \(ms(first))

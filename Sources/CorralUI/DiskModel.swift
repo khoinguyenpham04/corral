@@ -118,6 +118,7 @@ extension PanelModel {
     public func open(_ review: CleanUpReview) {
         disarm()
         toast = nil
+        if self.review == nil { listReturn = listTop }
         withAnimation(Motion.layout) { self.review = review }
         if stop != nil { stop = .list }
         cursor = review.rows.first?.id
@@ -283,10 +284,6 @@ extension PanelModel {
 
     /// The field lost the keyboard some other way than Tab.
     func leaveSearch() { stop = nil }
-
-    func scrolled(to offset: CGFloat) {
-        if review == nil { listTop = offset }
-    }
 
     /// The pointer took over: the keyboard's ring goes, except from the field being typed in.
     public func pointerUsed() {

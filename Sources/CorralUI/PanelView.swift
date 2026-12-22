@@ -75,16 +75,22 @@ struct PanelBody: View {
                 }
                 .scrollIndicators(.never)
                 .coordinateSpace(.named(Self.listSpace))
-                .frame(height: min(max(contentHeight, 40), model.maxListHeight))
-                // The line the keyboard is on stays in view.
-                .onChange(of: model.cursor) { if model.stop == .list, let cursor = model.cursor { proxy.scrollTo(cursor) } }
+                .frame(height: min(max(contentHeight, 40), model.maxListHeight - (model.tab == .disk && model.showsTools ? DiskTools.height : 0)))
+                .onChange(of: model.scrollRequest) {
+                    guard let request = model.scrollRequest else { return }
+                    // Once the mark has moved to it.
+                    Task { @MainActor in
+                        proxy.scrollTo(request.mark, anchor: request.toTop ? .top : .bottom)
+                        model.scrollRequest = nil
+                    }
+                }
                 // The review starts at its top, and the list comes back where it was.
                 .onChange(of: model.review == nil) { _, closed in
-                    guard closed, let line = model.list.firstShown(at: model.listTop) else {
+                    guard closed, model.listReturn > 0 else {
                         proxy.scrollTo("top", anchor: .top)
                         return
                     }
-                    proxy.scrollTo(line, anchor: .top)
+                    Task { @MainActor in proxy.scrollTo(ListMark.start, anchor: .top) }
                 }
                 .onChange(of: model.query) { proxy.scrollTo("top", anchor: .top) }
                 // A row opened near the bottom scrolls up into view.
@@ -96,7 +102,10 @@ struct PanelBody: View {
                     if model.showsSmaller { withAnimation(Motion.layout) { proxy.scrollTo("smaller") } }
                 }
                 // Each tab starts at its top.
-                .onChange(of: model.tab) { proxy.scrollTo("top", anchor: .top) }
+                .onChange(of: model.tab) {
+                    model.listReturn = 0
+                    proxy.scrollTo("top", anchor: .top)
+                }
             }
         } else {
             pages
@@ -244,7 +253,7 @@ struct HeaderView: View {
                 .font(Typeface.figure)
                 .tracking(-0.9)
                 .foregroundStyle(palette.text)
-                .contentTransition(.numericText(value: Double(bytes ?? 0)))
+                .contentTransition(memory || model.rollsFigure ? .numericText(value: Double(bytes ?? 0)) : .identity)
             Text(parts.unit).font(.system(size: 11, design: .monospaced)).tracking(0.5).foregroundStyle(palette.text3)
             Spacer()
             ZStack(alignment: .trailing) {

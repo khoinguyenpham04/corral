@@ -30,7 +30,7 @@ struct DiskListView: View {
                 if model.query.isEmpty { DiskEmpty(looking: model.disk == nil).padding(.top, 8) }
             }
             if !list.entries.isEmpty {
-                Windowed(entries: list.entries, offsets: list.offsets, model: model, start: model.listTop) { entry in
+                Windowed(entries: list.entries, offsets: list.offsets, model: model, start: model.listReturn) { model.listTop = $0 } row: { entry in
                     line(entry)
                 }
                 .padding(8)
@@ -54,7 +54,7 @@ struct DiskListView: View {
 
 /// A list whose lines all have known heights, so only the ones near the visible part exist:
 /// a thousand rows open as fast as ten. The rest is empty space of the right height.
-struct Windowed<Entry: Identifiable, Row: View>: View {
+struct Windowed<Entry: Identifiable, Row: View>: View where Entry.ID == String {
     /// How far the list scrolls before it looks again at which lines it needs, and how much
     /// it keeps ready past each edge.
     static var step: CGFloat { 300 }
@@ -63,22 +63,36 @@ struct Windowed<Entry: Identifiable, Row: View>: View {
     let entries: [Entry]
     let offsets: [CGFloat]
     let model: PanelModel
+    /// Where the list starts out scrolled to.
+    let start: CGFloat
+    let scrolled: (CGFloat) -> Void
     let row: (Entry) -> Row
     /// Which step the top of the visible part is in.
     @State private var top: Int
+    /// Exactly where it is, for deciding whether a line needs scrolling to.
+    @State private var position = Position()
 
-    init(entries: [Entry], offsets: [CGFloat], model: PanelModel, start: CGFloat = 0, @ViewBuilder row: @escaping (Entry) -> Row) {
+    @MainActor private final class Position {
+        var offset: CGFloat = 0
+    }
+
+    init(
+        entries: [Entry], offsets: [CGFloat], model: PanelModel, start: CGFloat = 0, scrolled: @escaping (CGFloat) -> Void = { _ in },
+        @ViewBuilder row: @escaping (Entry) -> Row
+    ) {
         self.entries = entries
         self.offsets = offsets
         self.model = model
+        self.start = start
+        self.scrolled = scrolled
         self.row = row
         _top = State(initialValue: Int(max(0, start) / Self.step))
     }
 
     var body: some View {
-        let start = CGFloat(top) * Self.step
+        let from = CGFloat(top) * Self.step
         let shown = model.scrolls
-            ? DiskList.visible(offsets, from: start - Self.margin, to: start + Self.step + model.maxListHeight + Self.margin)
+            ? DiskList.visible(offsets, from: from - Self.margin, to: from + Self.step + model.maxListHeight + Self.margin)
             : 0..<entries.count
         VStack(spacing: 0) {
             Color.clear.frame(height: offsets[shown.lowerBound])
@@ -87,12 +101,47 @@ struct Windowed<Entry: Identifiable, Row: View>: View {
             }
             Color.clear.frame(height: offsets[entries.count] - offsets[shown.upperBound])
         }
+        // The line the keyboard is on stays in view.
+        .onChange(of: model.cursor) {
+            guard model.stop == .list, let cursor = model.cursor, let index = entries.firstIndex(where: { $0.id == cursor }) else { return }
+            let height = min(model.maxListHeight - (model.showsTools ? DiskTools.height : 0), offsets[entries.count])
+            if offsets[index] < position.offset {
+                model.scrollRequest = ScrollRequest(mark: .line(cursor), toTop: true)
+            } else if offsets[index + 1] > position.offset + height {
+                model.scrollRequest = ScrollRequest(mark: .line(cursor), toTop: false)
+            }
+        }
+        // Marks to scroll to, since the line itself may not exist yet.
+        .overlay(alignment: .topLeading) { mark(ListMark.start, at: start, height: 1) }
+        .overlay(alignment: .topLeading) {
+            if model.stop == .list, let index = entries.firstIndex(where: { $0.id == model.cursor }) {
+                mark(ListMark.line(entries[index].id), at: offsets[index], height: offsets[index + 1] - offsets[index])
+            }
+        }
         .onGeometryChange(for: CGFloat.self) { -$0.frame(in: .named(PanelBody.listSpace)).minY } action: { offset in
-            model.scrolled(to: offset)
+            position.offset = offset
+            scrolled(offset)
             let step = Int(max(0, offset) / Self.step)
             if step != top { top = step }
         }
     }
+
+    private func mark(_ id: ListMark, at y: CGFloat, height: CGFloat) -> some View {
+        Color.clear.frame(width: 1, height: height).id(id).padding(.top, y).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct ScrollRequest: Equatable {
+    let mark: ListMark
+    /// It's above what shows, so it comes in at the top; otherwise at the bottom.
+    let toTop: Bool
+}
+
+enum ListMark: Hashable {
+    /// Where the list was when the review took its place.
+    case start
+    /// The line the keyboard is on. Named, so it's a new mark each time and never an old place.
+    case line(String)
 }
 
 /// "READY TO CLEAN UP  24", a checkbox for all of them, what the section frees, and a chevron;
@@ -120,7 +169,6 @@ struct DiskSectionHeader: View {
             Text(size)
                 .font(Typeface.smallNumber)
                 .foregroundStyle(palette.text2)
-                .contentTransition(.numericText())
             Chevron(open: section.isOpen).frame(width: 12, alignment: .trailing)
         }
         .padding(.leading, model.canAct ? DiskRow.textInset : 0)
@@ -262,7 +310,6 @@ struct DiskRow: View {
                 Text(item.usage.map { Format.bytes($0.freeable) } ?? "—")
                     .font(Typeface.number)
                     .foregroundStyle(checkable && !checked ? palette.text2 : palette.text)
-                    .contentTransition(.numericText(value: Double(item.usage?.freeable ?? 0)))
                     .frame(minWidth: 50, alignment: .trailing)
             }
             .animation(Motion.swap, value: armed)
@@ -551,7 +598,7 @@ struct Chevron: View {
 
 /// Find a worktree among many, and the order they come in.
 struct DiskTools: View {
-    static let height: CGFloat = 38
+    static let height: CGFloat = 42
 
     @Environment(\.palette) private var palette
     @Bindable var model: PanelModel
@@ -562,7 +609,12 @@ struct DiskTools: View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.text3)
-                field.font(.system(size: 12)).foregroundStyle(palette.text)
+                field.font(.system(size: 12)).foregroundStyle(palette.text).background(alignment: .leading) {
+                    // Drawn here: a text field gives its own prompt the text's colour.
+                    if model.query.isEmpty {
+                        Text("Search \(model.list.total.formatted()) worktrees").font(.system(size: 12)).foregroundStyle(palette.text3).accessibilityHidden(true)
+                    }
+                }
                 if !model.query.isEmpty {
                     IconButton(symbol: "xmark", help: "Clear the search") { withAnimation(Motion.layout) { model.query = "" } }
                         .padding(.trailing, -4)
@@ -576,6 +628,7 @@ struct DiskTools: View {
         }
         // The field's edge over the checkboxes', the arrows over the sizes'.
         .padding(.horizontal, 18)
+        .padding(.bottom, 4)
         .frame(height: Self.height, alignment: .bottom)
         .onChange(of: model.stop == .search) { _, search in if typing != search { typing = search } }
         .onChange(of: typing) {
@@ -584,15 +637,13 @@ struct DiskTools: View {
     }
 
     @ViewBuilder private var field: some View {
-        let prompt = "Search \(model.list.total) worktrees"
         if model.scrolls {
-            TextField("Search", text: $model.query, prompt: Text(prompt).foregroundStyle(palette.text3))
+            TextField("Search worktrees", text: $model.query, prompt: Text(""))
                 .textFieldStyle(.plain)
                 .focused($typing)
                 .help("Matches titles, folders, repositories and branches · ⌘F")
         } else {
-            Text(model.query.isEmpty ? prompt : model.query)
-                .foregroundStyle(model.query.isEmpty ? palette.text3 : palette.text)
+            Text(model.query)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

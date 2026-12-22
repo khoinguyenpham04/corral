@@ -114,6 +114,7 @@ public final class PanelModel {
         didSet {
             guard query != oldValue else { return }
             foldedInSearch = []
+            listReturn = 0
             layOut(moving: true)
         }
     }
@@ -127,8 +128,11 @@ public final class PanelModel {
     @ObservationIgnored public var pointsAtList = false {
         didSet { if oldValue, !pointsAtList { layOut() } }
     }
-    /// How far the list is scrolled, to come back to after the review.
+    /// How far the list is scrolled, and how far it was when the review took its place.
     @ObservationIgnored var listTop: CGFloat = 0
+    @ObservationIgnored var listReturn: CGFloat = 0
+    /// A line that has to come into view.
+    var scrollRequest: ScrollRequest?
     /// Something changed while the list was holding still.
     @ObservationIgnored private var isBehind = false
     /// The review before a clean-up, while it's open. It takes the Disk tab's place.
@@ -149,6 +153,10 @@ public final class PanelModel {
     var opensMenu: DiskStop?
     /// It's on that row's button rather than the row.
     public internal(set) var onButton = false
+    /// Whether the header's figure rolls to its next value. Drawing the roll takes the processor
+    /// longer than all the rest of the panel, so on the Disk tab it's for what someone did,
+    /// switching tabs or cleaning up, and not for every size that comes in.
+    public private(set) var rollsFigure = true
     /// Free space on the home disk, for the heads-up when it's nearly full.
     public var volume: VolumeSpace?
     /// "Later" on that heads-up hides it until then.
@@ -238,6 +246,7 @@ public final class PanelModel {
         guard tab != self.tab else { return }
         disarm()
         stop = nil
+        rollsFigure = true
         withAnimation(Motion.layout) { self.tab = tab }
     }
 
@@ -283,7 +292,10 @@ public final class PanelModel {
             disk, copies: savedCopies, now: now, sort: settings.diskSort, query: query,
             folded: query.isEmpty ? folded : foldedInSearch, keeping: pointsAtList && !moving ? list : nil
         )
-        if next != list { list = next }
+        guard next != list else { return }
+        let rolls = tab == .memory || cleaning != nil || !trashing.isEmpty
+        if rolls != rollsFigure { rollsFigure = rolls }
+        list = next
     }
 
     /// Orders the list another way, and remembers it.

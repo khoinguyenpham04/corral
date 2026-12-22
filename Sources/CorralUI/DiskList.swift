@@ -274,13 +274,6 @@ public struct DiskList: Sendable, Equatable {
 
     // MARK: What's on screen
 
-    /// The line at the top of the visible part, once the list is scrolled down.
-    func firstShown(at top: CGFloat) -> String? {
-        guard top > 0 else { return nil }
-        let shown = visible(from: top, to: top + 1)
-        return shown.isEmpty ? nil : entries[shown.lowerBound].id
-    }
-
     /// The entries that show anywhere between `top` and `bottom`.
     public func visible(from top: CGFloat, to bottom: CGFloat) -> Range<Int> {
         Self.visible(offsets, from: top, to: bottom)

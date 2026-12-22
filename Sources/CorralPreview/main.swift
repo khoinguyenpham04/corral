@@ -223,6 +223,7 @@ func renderDisk() {
 
 let arguments = CommandLine.arguments
 if arguments.contains("--check") { MainActor.assumeIsolated { exit(runChecks()) } }
+if arguments.contains("--live") { MainActor.assumeIsolated { exit(runLive(directory: arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })) } }
 if arguments.contains("--bench") { MainActor.assumeIsolated { runBench() } ; exit(0) }
 
 MainActor.assumeIsolated {
