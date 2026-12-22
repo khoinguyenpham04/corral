@@ -156,7 +156,7 @@ public enum Motion {
         reduced ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.9)
     }
     /// A control changing what it says, like Stop arming or a toast taking the footer.
-    static var swap: Animation {
+    public static var swap: Animation {
         reduced ? .easeOut(duration: 0.12) : .spring(response: 0.22, dampingFraction: 0.92)
     }
     /// What's under the pointer.

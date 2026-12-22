@@ -149,64 +149,128 @@ public enum PreviewData {
     }
 
     /// Idle worktrees from Claude, Codex, T3 Code and a terminal in three repositories: some
-    /// merged and quiet (a few with changes to save), some with work main doesn't have or edited
-    /// today, and a few Corral keeps.
+    /// merged and quiet, some with work main doesn't have or edited today, and a few Corral
+    /// keeps. Titles are long, short and in more than one script, as people's are.
     public static func disk(now: Date = Date()) -> DiskReport {
-        func item(
-            _ name: String, _ manager: String?, repo repoName: String = "meadow", title: String? = nil, _ freeable: Double, of allocated: Double,
-            edited days: Double, landing: Landing? = .landed(into: "main"), changes: [String] = [], extra: Int = 0, holds: [Hold] = []
-        ) -> IdleWorktree {
-            let repo = repoName == "post-haste" ? "\(home)/Developer/misc/post-haste" : "\(home)/Developer/\(repoName)"
-            let path = switch manager {
-            case "Codex": "\(home)/.codex/worktrees/\(name)/\(repoName)"
-            case "T3 Code": "\(home)/.t3/worktrees/\(repoName)/t3code-\(name.prefix(4))f1a3"
-            case nil: "\(repo)-\(name)"
-            default: "\(repo)/.claude/worktrees/\(name)"
-            }
-            let worktree = LinkedWorktree(
-                path: path, adminDir: "\(repo)/.git/worktrees/\(name)", repoPath: repo, repoName: repoName, name: name,
-                branch: manager == "Codex" ? nil : "noah/\(name)", detached: manager == "Codex", manager: manager, title: title
-            )
-            let usage = DiskUsage(
-                allocated: UInt64(allocated * Double(gb)), freeable: UInt64(freeable * Double(gb)), files: 138_000,
-                lastEdited: now.addingTimeInterval(-days * 86_400), device: 1
-            )
-            let count = changes.count + extra
-            let unsaved = holds.compactMap { if case let .unsavedCommits(n) = $0 { n } else { nil } }.first ?? 0
-            let git = GitState(changes: count, unsavedCommits: unsaved, changedFiles: changes.isEmpty ? nil : changes, checkedAt: now)
-            return IdleWorktree(
-                worktree: worktree, usage: usage, git: git, landing: landing, holds: (count > 0 ? [.changes(count)] : []) + holds
-            )
-        }
         let items = [
-            // Ready: merged and quiet.
-            item("edit-reliability", "Claude", title: "Make edits survive a reload", 1.7, of: 5.0, edited: 21),
-            item("playground-toolbar", "Claude", 1.1, of: 4.3, edited: 7, changes: ["src/playground/Toolbar.tsx", "src/playground/toolbar.css"]),
-            item("admin-dropdown-transition", "Claude", title: "Admin dropdown transition", 0.7, of: 4.4, edited: 16),
-            item("comments-page-header", "Codex", 0.32, of: 3.8, edited: 23),
-            item("publish-preview", "Codex", repo: "studio", title: "Fix flaky publish test", 1.4, of: 3.1, edited: 4, landing: .landed(into: "origin/main")),
-            item("calendar-polish", "T3 Code", repo: "studio", 0.2, of: 0.9, edited: 2),
+            // Ready: merged, nothing uncommitted but what tools leave behind, and quiet.
+            item("edit-reliability", "Claude", title: "Make edits survive a reload", 1.7, of: 5.0, edited: 21, now: now),
+            item("admin-dropdown-transition", "Claude", title: "Admin dropdown transition", 0.7, of: 4.4, edited: 16, changes: [".claude/launch.json"], work: 0, now: now),
+            item("comments-page-header", "Codex", 0.32, of: 3.8, edited: 23, now: now),
+            item("publish-preview", "Codex", repo: "studio", title: "Fix flaky publish test", 1.4, of: 3.1, edited: 4, landing: .landed(into: "origin/main"), now: now),
+            item("calendar-polish", "T3 Code", repo: "studio", title: "カレンダーの週表示を直す", 0.2, of: 0.9, edited: 2, now: now),
+            // Review: work main doesn't have, uncommitted files, or edited today.
             item(
-                "rss-feed", nil, repo: "post-haste", 0.45, of: 1.2, edited: 30,
-                changes: ["src/pages/rss.xml.ts", "src/lib/feed.ts", "astro.config.mjs", "package.json", "pnpm-lock.yaml", "src/content/config.ts",
-                          "src/layouts/Base.astro", "README.md", "src/pages/index.astro"],
-                extra: 3
+                "sync-blog-demos", "Claude", title: "Sync the blog's interactive demos with the docs site and its search index", 1.6, of: 4.8, edited: 1.8,
+                landing: .open(commits: 3, base: "main"), changes: ["demos/index.ts", "demos/search.ts"], now: now
             ),
-            // Review: work main doesn't have, edited today, or not checked yet.
-            item("sync-blog-demos", "Claude", title: "Sync blog demos with the docs", 1.6, of: 4.8, edited: 1.8, landing: .open(commits: 3, base: "main")),
+            item("playground-toolbar", "Claude", 1.1, of: 4.3, edited: 7, changes: ["src/playground/Toolbar.tsx", "src/playground/toolbar.css"], now: now),
             item(
                 "media-usage-reconcile", nil, 1.0, of: 3.8, edited: 3, landing: .open(commits: 12, base: "main"),
-                changes: ["src/media/usage.ts", "src/media/reconcile.ts", "src/media/usage.test.ts", "migrations/0042_media_usage.sql"]
+                changes: ["src/media/usage.ts", "src/media/reconcile.ts", "src/media/usage.test.ts", "migrations/0042_media_usage.sql"], now: now
             ),
-            item("marketing-template", "Claude", title: "Marketing site template", 0.6, of: 3.9, edited: 0.3),
-            item("theme-tokens", "Codex", repo: "studio", 0.5, of: 2.9, edited: 5, landing: nil),
-            item("image-toolbar", "Claude", 0.15, of: 0.9, edited: 9, landing: .open(commits: 1, base: "main"), changes: ["src/editor/ImageToolbar.tsx"]),
+            item("marketing-template", "Claude", title: "Marketing site template", 0.6, of: 3.9, edited: 0.3, now: now),
+            item(
+                "rss-feed", nil, repo: "post-haste", 0.45, of: 1.2, edited: 30, landing: .empty(base: "main"),
+                changes: ["src/pages/rss.xml.ts", "src/lib/feed.ts", "astro.config.mjs", "package.json", "pnpm-lock.yaml", "src/content/config.ts",
+                          "src/layouts/Base.astro", "README.md", "src/pages/index.astro"],
+                extra: 31, now: now
+            ),
+            item("theme-tokens", "Codex", repo: "studio", 0.5, of: 2.9, edited: 5, landing: .noBase, now: now),
+            item("image-toolbar", "Claude", 0.15, of: 0.9, edited: 0.001, landing: .landed(into: "main"), stale: true, now: now),
             // Keeping.
-            item("search-rebase", nil, repo: "studio", 0.9, of: 2.6, edited: 1.1, landing: .open(commits: 6, base: "main"), holds: [.busy("rebase")]),
-            item("review-pr3582", "Codex", 0.24, of: 3.7, edited: 17, landing: nil, holds: [.unsavedCommits(7)]),
-            item("epic-sanderson", "Claude", 0.03, of: 0.8, edited: 1.2, holds: [.inUse("zsh")]),
+            item("search-rebase", nil, repo: "studio", 0.9, of: 2.6, edited: 1.1, landing: .open(commits: 6, base: "main"), holds: [.busy("rebase")], now: now),
+            item("review-pr3582", "Codex", 0.24, of: 3.7, edited: 17, landing: nil, holds: [.unsavedCommits(7)], now: now),
+            item("epic-sanderson", "Claude", title: "Trim the changelog", 0.03, of: 0.8, edited: 1.2, holds: [.inUse("zsh")], now: now),
         ]
         return DiskReport(worktrees: items.sorted { ($0.usage?.freeable ?? 0) > ($1.usage?.freeable ?? 0) })
+    }
+
+    static func item(
+        _ name: String, _ manager: String?, repo repoName: String = "meadow", title: String? = nil, _ freeable: Double, of allocated: Double,
+        edited days: Double, landing: Landing? = .landed(into: "main"), changes: [String] = [], extra: Int = 0, work: Int? = nil,
+        holds: [Hold] = [], stale: Bool = false, now: Date
+    ) -> IdleWorktree {
+        let repo = repoName == "post-haste" ? "\(home)/Developer/misc/post-haste" : "\(home)/Developer/\(repoName)"
+        let path = switch manager {
+        case "Codex": "\(home)/.codex/worktrees/\(name)/\(repoName)"
+        case "T3 Code": "\(home)/.t3/worktrees/\(repoName)/t3code-\(name.prefix(4))f1a3"
+        case nil: "\(repo)-\(name)"
+        default: "\(repo)/.claude/worktrees/\(name)"
+        }
+        let worktree = LinkedWorktree(
+            path: path, adminDir: "\(repo)/.git/worktrees/\(name)", repoPath: repo, repoName: repoName, name: name,
+            branch: manager == "Codex" ? nil : "noah/\(name)", detached: manager == "Codex", manager: manager, title: title
+        )
+        let usage = DiskUsage(
+            allocated: UInt64(allocated * Double(gb)), freeable: UInt64(freeable * Double(gb)), files: 138_000,
+            lastEdited: now.addingTimeInterval(-days * 86_400), device: 1
+        )
+        let count = changes.count + extra
+        let unsaved = holds.compactMap { if case let .unsavedCommits(n) = $0 { n } else { nil } }.first ?? 0
+        let git = GitState(changes: count, unsavedCommits: unsaved, changedFiles: changes.isEmpty ? nil : changes, work: work ?? count, checkedAt: now)
+        return IdleWorktree(
+            worktree: worktree, usage: usage, git: git, landing: landing, holds: (count > 0 ? [.changes(count)] : []) + holds, isStale: stale
+        )
+    }
+
+    /// `count` worktrees in `repositories` repositories, in every state there is, to see and time
+    /// the list at a size nobody would make by hand.
+    public static func disk(count: Int, repositories: Int = 12, now: Date = Date()) -> DiskReport {
+        let titles = ["Fix login redirect", "Speed up the build", "Dark mode for charts", "Rename billing plans", nil, "Upgrade React", nil, "Retry failed uploads"]
+        let items = (0..<count).map { index -> IdleWorktree in
+            let landing: Landing = index % 5 == 0 ? .open(commits: index % 9 + 1, base: "main") : index % 11 == 0 ? .empty(base: "main") : .landed(into: "main")
+            let changes = index % 7 == 0 ? ["src/index.ts", "src/app.ts"] : []
+            return item(
+                "task-\(index)", index % 3 == 0 ? nil : "Claude", repo: "repo-\(index % repositories)",
+                title: titles[index % titles.count].map { "\($0) \(index)" }, Double((index * 37) % 190 + 5) / 100, of: 3,
+                edited: Double((index * 13) % 60) + 1.5, landing: landing, changes: changes, holds: index % 17 == 0 ? [.inUse("node")] : [], now: now
+            )
+        }
+        return DiskReport(worktrees: items.sorted { ($0.usage?.freeable ?? 0) > ($1.usage?.freeable ?? 0) })
+    }
+
+    /// What a careful look at one of these would find.
+    public static func check(_ item: IdleWorktree) -> CleanUpReview.Check {
+        if item.worktree.name == "comments-page-header" { return .stays("zsh is working in it.") }
+        var files = (item.git?.changedFiles ?? []).enumerated().map { index, path in
+            SavePlan.File(path: path, kind: index % 4 == 3 ? .new : .changed, bytes: UInt64(path.count * 731))
+        }
+        if let changes = item.git?.changes, changes > files.count {
+            files += (files.count..<changes).map { SavePlan.File(path: "src/content/posts/2025-\($0)-field-notes.mdx", kind: .new, bytes: 6200 + UInt64($0) * 40) }
+        }
+        var leftOut: [SavePlan.File] = []
+        if item.worktree.manager == "Claude" {
+            files += [
+                SavePlan.File(path: ".dev.vars", kind: .ignored, bytes: 612),
+                SavePlan.File(path: ".wrangler/state/v3/d1/miniflare-D1DatabaseObject/7f2a.sqlite", kind: .ignored, bytes: 3 << 20),
+            ]
+        }
+        if item.worktree.name == "edit-reliability" {
+            leftOut = [
+                SavePlan.File(path: "recordings/reload-before.mov", kind: .ignored, bytes: 184 << 20),
+                SavePlan.File(path: "recordings/reload-after.mov", kind: .ignored, bytes: 97 << 20),
+            ]
+        }
+        return .ready(SavePlan(files: files, deleted: item.worktree.name == "playground-toolbar" ? ["src/playground/OldToolbar.tsx"] : [], leftOut: leftOut))
+    }
+
+    /// Worktrees cleaned up lately: two still in the Trash, three from before it was emptied.
+    public static func savedCopies(now: Date = Date()) -> [SavedCopy] {
+        func copy(_ name: String, title: String?, repo: String = "meadow", hours: Double, files: Int, bytes: UInt64, inTrash: Bool) -> SavedCopy {
+            SavedCopy(
+                name: name, title: title, repoName: repo, repoPath: "\(home)/Developer/\(repo)", path: "\(home)/Developer/\(repo)/.claude/worktrees/\(name)",
+                branch: "noah/\(name)", commit: "4f0c2d9", cleanedAt: now.addingTimeInterval(-hours * 3600),
+                plan: SavePlan(files: (0..<files).map { SavePlan.File(path: "src/file-\($0).ts", kind: .changed, bytes: bytes / UInt64(max(files, 1))) }),
+                folder: "\(home)/Library/Application Support/Corral/Saved/\(name)", isInTrash: inTrash
+            )
+        }
+        return [
+            copy("oauth-callback", title: "Handle a cancelled sign-in", hours: 2, files: 12, bytes: 840 << 10, inTrash: true),
+            copy("docs-nav", title: nil, hours: 5, files: 0, bytes: 0, inTrash: true),
+            copy("import-csv", title: "Import contacts from a CSV file", repo: "studio", hours: 50, files: 41, bytes: 21 << 20, inTrash: false),
+            copy("gallery-lightbox", title: "Lightbox for the gallery", hours: 170, files: 3, bytes: 9 << 10, inTrash: false),
+        ]
     }
 
     /// A shorter machine for the README's hero image.

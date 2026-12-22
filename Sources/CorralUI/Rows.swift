@@ -687,6 +687,8 @@ struct PillButton: View {
 struct CapsuleStyle: ButtonStyle {
     enum Kind {
         case ember, line, fill
+        /// For stepping back: Cancel, Stop.
+        case quiet
     }
 
     var kind: Kind
@@ -708,17 +710,19 @@ private struct CapsuleBody: View {
     var body: some View {
         configuration.label
             .font(.system(size: small ? 11 : 12, weight: .semibold))
-            .foregroundStyle(kind == .line ? palette.coral : palette.onEmber)
+            .foregroundStyle(kind == .line ? palette.coral : kind == .quiet ? palette.text : palette.onEmber)
             .padding(.horizontal, small ? 10 : 13)
             .frame(height: small ? 22 : 28)
             .background {
                 Capsule()
                     .fill(fill)
-                    .brightness(configuration.isPressed ? -0.06 : (hovering && kind != .line ? 0.05 : 0))
+                    .brightness(configuration.isPressed ? -0.06 : (hovering && kind != .line && kind != .quiet ? 0.05 : 0))
             }
             .overlay {
                 if kind == .line {
                     Capsule().strokeBorder(palette.coral.opacity(0.55), lineWidth: 1)
+                } else if kind == .quiet {
+                    Capsule().strokeBorder(palette.text.opacity(0.18), lineWidth: 1)
                 } else if kind == .ember {
                     Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
                 }
@@ -735,6 +739,7 @@ private struct CapsuleBody: View {
         case .ember: palette.ember
         case .line: palette.coral.opacity(hovering ? 0.12 : 0)
         case .fill: palette.coralFill
+        case .quiet: palette.text.opacity(hovering ? 0.08 : 0.03)
         }
     }
 }

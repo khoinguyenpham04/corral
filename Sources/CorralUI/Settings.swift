@@ -58,6 +58,10 @@ public final class CorralSettings {
     public var skippedUpdate: String? { didSet { defaults.set(skippedUpdate, forKey: "skippedUpdate") } }
     /// Leaked servers the user chose to keep running, by group id.
     public var keptServers: Set<String> { didSet { defaults.set(Array(keptServers), forKey: "keptServers") } }
+    /// How the Disk tab orders its worktrees.
+    public var diskSort: DiskSort { didSet { defaults.set(diskSort.rawValue, forKey: "diskSort") } }
+    /// Worktrees someone checked or unchecked on the Disk tab, by path.
+    public var diskChoices: [String: Bool] { didSet { defaults.set(diskChoices, forKey: "diskChoices") } }
     public var shortcut: Shortcut? {
         didSet {
             if let shortcut {
@@ -82,6 +86,8 @@ public final class CorralSettings {
         menuBarStyle = MenuBarStyle(rawValue: defaults.string(forKey: "menuBarStyle") ?? "") ?? .icon
         resumeTerminal = defaults.string(forKey: "resumeTerminal") ?? "auto"
         keptServers = Set(defaults.stringArray(forKey: "keptServers") ?? [])
+        diskSort = DiskSort(rawValue: defaults.string(forKey: "diskSort") ?? "") ?? .size
+        diskChoices = defaults.dictionary(forKey: "diskChoices") as? [String: Bool] ?? [:]
         readOnly = flag("readOnly", false)
         checkForUpdates = flag("checkForUpdates", true)
         skippedUpdate = defaults.string(forKey: "skippedUpdate")

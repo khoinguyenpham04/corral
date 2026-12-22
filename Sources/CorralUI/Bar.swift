@@ -47,6 +47,8 @@ struct BarPiece: Identifiable, Equatable {
 struct BarGroup: Identifiable, Equatable {
     let id: String
     let pieces: [BarPiece]
+    /// Hairlines between the pieces that are wide enough to tell apart.
+    var isDivided = false
 
     var bytes: UInt64 { pieces.reduce(0) { $0 + $1.bytes } }
 }
@@ -80,17 +82,17 @@ enum Bars {
         }
     }
 
-    /// The Disk tab's sections, in its order: Ready in ink, each a little lighter than the one
-    /// before; Review in ink hatch; Keeping in mango hatch.
-    static func disk(_ report: DiskReport, now: Date, palette: Palette) -> [BarGroup] {
-        let measured = report.worktrees.filter { ($0.usage?.freeable ?? 0) > 0 }
-        let ready = measured.filter { $0.tier(now: now) == .ready }.enumerated().map { index, item in
-            piece(item, .solid(palette.text.opacity(max(0.3, 0.9 - Double(index) * 0.08))))
+    /// The Disk tab's sections, in its order: Ready in ink, Review in ink hatch, Keeping in
+    /// mango hatch.
+    static func disk(_ list: DiskList, palette: Palette) -> [BarGroup] {
+        [("ready", Tier.ready, list.ready), ("review", .review, list.review), ("keep", .keep, list.keep)].compactMap { id, tier, items in
+            let fill = diskFill(tier, palette)
+            let pieces = items.compactMap { item -> BarPiece? in
+                guard let bytes = item.usage?.freeable, bytes > 0 else { return nil }
+                return BarPiece(id: item.id, owner: "disk:" + item.id, label: item.worktree.label, bytes: bytes, fill: fill)
+            }
+            return pieces.isEmpty ? nil : BarGroup(id: id, pieces: pieces, isDivided: true)
         }
-        let review = measured.filter { $0.tier(now: now) == .review }.map { piece($0, diskFill(.review, palette)) }
-        let keep = measured.filter { $0.tier(now: now) == .keep }.map { piece($0, diskFill(.keep, palette)) }
-        return [BarGroup(id: "ready", pieces: ready), BarGroup(id: "review", pieces: review), BarGroup(id: "keep", pieces: keep)]
-            .filter { !$0.pieces.isEmpty }
     }
 
     /// A section's colour in the bar and its legend.
@@ -100,10 +102,6 @@ enum Bars {
         case .review: .hatch(palette.text2)
         case .keep: .hatch(palette.mango)
         }
-    }
-
-    private static func piece(_ item: IdleWorktree, _ fill: BarPiece.Fill) -> BarPiece {
-        BarPiece(id: item.id, owner: "disk:" + item.id, label: item.worktree.name, bytes: item.usage?.freeable ?? 0, fill: fill)
     }
 }
 
@@ -118,14 +116,15 @@ struct SplitBar: View {
     var gap: CGFloat = 2
     var reveal: CGFloat = 1
 
-    private struct Placed: Identifiable {
+    struct Placed: Identifiable {
         let id: String
         let x: CGFloat
         let width: CGFloat
         let pieces: [PlacedPiece]
+        let isDivided: Bool
     }
 
-    private struct PlacedPiece: Identifiable {
+    struct PlacedPiece: Identifiable {
         let piece: BarPiece
         let x: CGFloat
         let width: CGFloat
@@ -140,14 +139,8 @@ struct SplitBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(palette.track)
                 ForEach(placed) { group in
-                    HStack(spacing: 0) {
-                        ForEach(group.pieces) { item in
-                            BarFill(fill: item.piece.fill)
-                                .frame(width: item.width)
-                                .opacity(lit == nil || item.piece.owner == lit ? 1 : 0.2)
-                        }
-                    }
-                    .frame(width: group.width, alignment: .leading)
+                    BarGroupView(group: group, lit: lit)
+                        .frame(width: group.width, alignment: .leading)
                     .clipShape(RoundedRectangle(cornerRadius: min(2, height / 2), style: .continuous))
                     .offset(x: group.x)
                 }
@@ -215,7 +208,35 @@ struct SplitBar: View {
                 return PlacedPiece(piece: piece, x: pieceX, width: pieceWidth)
             }
             defer { x += groupWidth + gap }
-            return Placed(id: group.id, x: x, width: groupWidth, pieces: pieces)
+            return Placed(id: group.id, x: x, width: groupWidth, pieces: pieces, isDivided: group.isDivided)
+        }
+    }
+}
+
+/// One group, drawn once however many pieces it has, so a hatch runs on without a seam. The lit
+/// piece shows through at full strength while the rest dims.
+private struct BarGroupView: View {
+    @Environment(\.palette) private var palette
+    let group: SplitBar.Placed
+    let lit: String?
+
+    var body: some View {
+        if let fill = group.pieces.first?.piece.fill {
+            ZStack(alignment: .leading) {
+                BarFill(fill: fill).opacity(lit == nil ? 1 : 0.2)
+                if let lit, let piece = group.pieces.first(where: { $0.piece.owner == lit }) {
+                    BarFill(fill: fill).mask(alignment: .leading) {
+                        Rectangle().frame(width: max(piece.width, 2)).offset(x: piece.x - group.x)
+                    }
+                }
+                if group.isDivided {
+                    Canvas { context, size in
+                        for piece in group.pieces.dropFirst() where piece.width >= 5 {
+                            context.fill(Path(CGRect(x: piece.x - group.x - 0.5, y: 0, width: 1, height: size.height)), with: .color(palette.panel))
+                        }
+                    }
+                }
+            }
         }
     }
 }

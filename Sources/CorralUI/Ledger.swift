@@ -191,10 +191,11 @@ struct ActivityKid: View {
         .help(([entry.source.label] + entry.processes.map { "\($0.pid)  \($0.command)" } + saved).joined(separator: "\n"))
     }
 
-    /// Where a worktree's uncommitted changes went before it moved, and how to get them back.
+    /// Where a cleaned-up worktree and its files can be had back.
     private var saved: [String] {
-        guard let summary = entry.savedSummary, let ref = entry.saved?.ref else { return [] }
-        return [summary.prefix(1).uppercased() + summary.dropFirst() + ".", "git stash apply \(ref) brings them back."]
+        guard entry.action == .trashed else { return [] }
+        let files = entry.saved.map { "Corral saved \(DiskText.count($0.changes, "changed file", "changed files")) from it. " } ?? ""
+        return [files + "Find it under Recently cleaned up on the Disk tab."]
     }
 
     private var color: Color {

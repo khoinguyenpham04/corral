@@ -30,7 +30,7 @@ struct WelcomeCard: View {
             }
             item(model.canAct
                 ? "Click a port to open it. Hover a row for its buttons; Stop takes two clicks, since it can't be undone."
-                : "Click a port to open it. Read-only mode is on: Corral shows memory and disk use, and never stops or moves anything.") {
+                : "Click a port to open it. Read-only mode is on, so Corral never stops or moves anything.") {
                 Text(verbatim: ":4321").font(Typeface.port).foregroundStyle(palette.mangoText)
             }
             HStack(spacing: 6) {
@@ -88,7 +88,7 @@ struct DiskNudge: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Disk almost full").font(Typeface.title).foregroundStyle(palette.text)
                 Text(model.canAct
-                    ? "\(Format.bytes(volume.available)) left · \(Format.bytes(freeable)) in idle worktrees is safe to remove"
+                    ? "\(Format.bytes(volume.available)) left · cleaning up idle worktrees can free \(Format.bytes(freeable))"
                     : "\(Format.bytes(volume.available)) left · idle worktrees hold \(Format.bytes(freeable))")
                     .font(Typeface.caption)
                     .foregroundStyle(palette.text2)
@@ -105,7 +105,7 @@ struct DiskNudge: View {
                     hideForADay()
                     model.select(.disk)
                 }
-                .help("Show the idle worktrees, biggest first")
+                .help("Choose which idle worktrees to clean up")
             }
         }
         .padding(.horizontal, 10)
