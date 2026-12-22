@@ -22,6 +22,12 @@ public final class WorktreeStore: @unchecked Sendable {
             self.measuredAt = measuredAt
             self.signature = signature
         }
+
+        /// Keeps whichever of two answers from git is newer, since asking and measuring go on side
+        /// by side, and never one from an older Corral over a full one.
+        public mutating func take(_ other: GitState) {
+            if git.isFromOlderCorral || (!other.isFromOlderCorral && other.checkedAt >= git.checkedAt) { git = other }
+        }
     }
 
     struct State: Codable, Equatable {
@@ -90,8 +96,29 @@ public final class WorktreeStore: @unchecked Sendable {
 
     public var measured: [String: Measured] { withState { $0.measured }.value }
 
+    /// What's been measured and what's in the Trash, read once. Nil when the file is there but
+    /// couldn't be read, so nobody takes that for nothing measured and nothing in the Trash.
+    public func load() -> (measured: [String: Measured], trashed: [TrashedWorktree])? {
+        var read = false
+        let value = withState(reading: { read = true }) { ($0.measured, $0.trashed) }.value
+        return read ? value : nil
+    }
+
     public func save(_ path: String, _ entry: Measured) {
-        withState { $0.measured[path] = entry }
+        withState { state in
+            var entry = entry
+            // Git may have been asked again while its size was being measured.
+            if let known = state.measured[path]?.git, known.checkedAt > entry.git.checkedAt { entry.take(known) }
+            state.measured[path] = entry
+        }
+    }
+
+    /// Writes down what git just said about worktrees that have been measured, leaving their sizes.
+    public func save(_ answers: [String: GitState]) {
+        guard !answers.isEmpty else { return }
+        withState { state in
+            for (path, git) in answers { state.measured[path]?.take(git) }
+        }
     }
 
     /// Forgets the sizes of worktrees that are gone.
@@ -122,9 +149,21 @@ public final class WorktreeStore: @unchecked Sendable {
         withState { $0.trashed.removeAll { ids.contains($0.id) } }
     }
 
-    /// A locked read-modify-write. `saved` is false when a change couldn't be written.
+    /// The file as it is. Nil means it's there but couldn't be read right now (Corral is out of
+    /// file descriptors, or may not open it), which is no reason to start over.
+    private func contents() -> Data?? {
+        do {
+            return .some(try Data(contentsOf: url))
+        } catch {
+            var status = stat()
+            return lstat(url.path, &status) != 0 && errno == ENOENT ? .some(nil) : nil
+        }
+    }
+
+    /// A locked read-modify-write. `saved` is false when a change couldn't be written, or when
+    /// what's there couldn't be read, which leaves the file alone. `reading` hears that it could.
     @discardableResult
-    func withState<T>(_ change: (inout State) -> T) -> (value: T, saved: Bool) {
+    func withState<T>(reading: () -> Void = {}, _ change: (inout State) -> T) -> (value: T, saved: Bool) {
         lock.lock()
         defer { lock.unlock() }
         let directory = url.deletingLastPathComponent()
@@ -140,7 +179,11 @@ public final class WorktreeStore: @unchecked Sendable {
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        let data = try? Data(contentsOf: url)
+        guard let data = contents() else {
+            var state = State()
+            return (change(&state), state == State())
+        }
+        reading()
         let decoded = data.flatMap { try? decoder.decode(State.self, from: $0) }
         let original = decoded ?? State()
         let lossy = data != nil && (decoded == nil || decoded?.lossy == true)
@@ -191,47 +234,128 @@ public final class WorktreeMonitor: @unchecked Sendable {
         let repositories = store.remember(seen.union(WorktreeCatalog.repositoriesInAgentFolders(home: home, dotGit: dotGit)))
         var worktrees = WorktreeCatalog.worktrees(in: repositories, dotGit: dotGit)
         store.keepMeasurements(for: Set(worktrees.map(\.path)))
-        for index in worktrees.indices { worktrees[index].title = titles.title(for: worktrees[index].path) }
+        for index in worktrees.indices { worktrees[index].title = titles.title(for: worktrees[index]) }
         return worktrees
     }
 
-    /// Where each worktree's commit stands against its repository's default branch, by path.
-    /// Worktrees git couldn't answer for are left out.
-    public func landings(_ worktrees: [LinkedWorktree]) -> [String: Landing] {
+    /// Where each worktree's commit stands against its repository's default branch, by path, and
+    /// the commit that's about. Worktrees git couldn't answer for are left out.
+    public func landings(_ worktrees: [LinkedWorktree]) -> [String: LandingRecord] {
         LandingCheck.landings(worktrees, store: store)
     }
 
     /// Whether a worktree needs measuring again: it never was, git or its top folder changed
-    /// since, something ran in it since, git didn't answer an hour ago, or it's been a week.
-    /// The app also measures a worktree again soon after its files change; the week is for
-    /// changes it didn't hear about.
-    public func isStale(_ worktree: LinkedWorktree, entry: WorktreeStore.Measured?, lastRunning: Date? = nil, now: Date = Date()) -> Bool {
-        guard let entry else { return true }
-        if entry.signature != Self.signature(of: worktree) { return true }
+    /// since, something ran in it since, git didn't answer an hour ago, an older Corral measured
+    /// it, or it's been longer than `limit`. The app also measures a worktree again soon after
+    /// its files change; the limit is for changes it didn't hear about.
+    public func isStale(
+        _ worktree: LinkedWorktree, entry: WorktreeStore.Measured?, lastRunning: Date? = nil, limit: TimeInterval = backstop, now: Date = Date()
+    ) -> Bool {
+        guard let entry, !entry.git.isFromOlderCorral else { return true }
         if let lastRunning, lastRunning > entry.measuredAt { return true }
         // Without git there's nothing to ask, so don't walk the folder again for it.
-        if !entry.git.answered, Subprocess.git != nil, now.timeIntervalSince(entry.measuredAt) > 3600 { return true }
-        return now.timeIntervalSince(entry.measuredAt) > Self.backstop
+        if !entry.git.answered || entry.git.hasUnknownChanges, Subprocess.git != nil, now.timeIntervalSince(entry.git.checkedAt) > 3600 { return true }
+        return isSizeStale(worktree, entry: entry, limit: limit, now: now)
+    }
+
+    /// Whether its size may be out of date, whatever git says: it was never measured, git or its
+    /// top folder changed since, or it's been longer than `limit`.
+    public func isSizeStale(_ worktree: LinkedWorktree, entry: WorktreeStore.Measured?, limit: TimeInterval = backstop, now: Date = Date()) -> Bool {
+        guard let entry else { return true }
+        return entry.signature != Self.signature(of: worktree) || now.timeIntervalSince(entry.measuredAt) > limit
+    }
+
+    /// Whether something about a worktree changed since git was asked, without asking: the file
+    /// system says when its folder and git's files for it last changed. Three quick looks, so
+    /// it's fast for a thousand worktrees, but an edit further down doesn't show.
+    public func looksChanged(_ worktree: LinkedWorktree, since git: GitState) -> Bool {
+        git.signature != WorktreeGit.signature(of: worktree)
     }
 
     /// How long a measurement is trusted when nothing says the worktree changed.
-    static let backstop: TimeInterval = 7 * 86_400
+    public static let backstop: TimeInterval = 7 * 86_400
+    /// The same when nobody was listening for changes.
+    public static let unheardBackstop: TimeInterval = 86_400
 
-    /// Measures a worktree, asks git about it, and saves both.
-    public func measure(_ worktree: LinkedWorktree, now: Date = Date(), isCancelled: () -> Bool = { false }) -> WorktreeStore.Measured? {
+    /// Asks git about a worktree without measuring it. The caller saves the answer.
+    public func ask(_ worktree: LinkedWorktree, now: Date = Date()) -> GitState {
+        WorktreeGit.state(of: worktree, now: now)
+    }
+
+    /// The worktree as git's files say it is now: its branch, whether it's locked, what it's in
+    /// the middle of. Nil when it's gone.
+    public func reread(_ worktree: LinkedWorktree) -> LinkedWorktree? {
+        guard var now = WorktreeCatalog.worktree(admin: worktree.adminDir, repoPath: worktree.repoPath), now.path == worktree.path else { return nil }
+        now.title = worktree.title
+        return now
+    }
+
+    /// Measures a worktree, asks git about it unless `git` already has the answer, and saves both.
+    public func measure(
+        _ worktree: LinkedWorktree, git: GitState? = nil, now: Date = Date(), isCancelled: () -> Bool = { false }
+    ) -> WorktreeStore.Measured? {
         let signature = Self.signature(of: worktree)
         guard let usage = DiskScanner.measure(worktree.path, dotGit: dotGit, gitDirs: worktree.gitDirs, isCancelled: isCancelled) else { return nil }
-        let entry = WorktreeStore.Measured(usage: usage, git: WorktreeGit.state(of: worktree, now: now), measuredAt: now, signature: signature)
+        let entry = WorktreeStore.Measured(usage: usage, git: git ?? WorktreeGit.state(of: worktree, now: now), measuredAt: now, signature: signature)
         store.save(worktree.path, entry)
         return entry
     }
 
+    /// The report for `corral disk`, which hears of no changes between runs and so looks for
+    /// itself, several worktrees at once: at the size of any whose size is out of date or more
+    /// than a day old, and with git at every one that could be ready or worth a review.
+    /// `running` are the checkouts something runs in. One that something else holds anyway
+    /// keeps the answer it has, if that's a full one, and says it's stale.
+    public func report(
+        _ worktrees: [LinkedWorktree], running: Set<String>, processes: [ProcessRecord], hibernated: [HibernationRecord],
+        now: Date = Date(), measuring: @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }
+    ) -> DiskReport {
+        let idle = worktrees.filter { !running.contains($0.path) }
+        var known = store.measured
+        let outdated = idle.filter { isSizeStale($0, entry: known[$0.path], limit: Self.unheardBackstop, now: now) }
+        let counter = NSLock()
+        nonisolated(unsafe) var done = 0
+        let entries = LandingCheck.concurrentMap(outdated) { worktree in
+            let entry = measure(worktree)
+            counter.withLock {
+                done += 1
+                measuring(done, outdated.count)
+            }
+            return entry
+        }
+        var asked = Set<String>()
+        for (worktree, entry) in zip(outdated, entries) {
+            guard let entry else { continue }
+            known[worktree.path] = entry
+            asked.insert(worktree.path)
+        }
+        let occupied = IdleWorktrees.Occupied(IdleWorktrees.foreign(processes), hibernated)
+        let rest = idle.filter { worktree in
+            guard !asked.contains(worktree.path), let entry = known[worktree.path] else { return false }
+            return !entry.git.answered || entry.git.isFromOlderCorral || entry.git.hasUnknownChanges
+                || IdleWorktrees.holds(worktree, usage: entry.usage, git: nil, occupied: occupied).isEmpty
+        }
+        var answers: [String: GitState] = [:]
+        for (worktree, git) in zip(rest, LandingCheck.concurrentMap(rest) { ask($0) }) { answers[worktree.path] = git }
+        store.save(answers)
+        for (path, git) in answers { known[path]?.git = git }
+        asked.formUnion(answers.keys)
+
+        let landings = landings(idle)
+        let stale = idle.filter { worktree in
+            guard asked.contains(worktree.path) else { return true }
+            // Committed to between the two questions.
+            guard let head = known[worktree.path]?.git.head, let landing = landings[worktree.path] else { return false }
+            return landing.head != head
+        }
+        return IdleWorktrees.report(
+            idle, measured: known, running: running, processes: processes, hibernated: hibernated, landings: landings.mapValues(\.landing),
+            stale: Set(stale.map(\.path))
+        )
+    }
+
     /// When the worktree's folder and git's HEAD and index for it last changed.
     static func signature(of worktree: LinkedWorktree) -> String {
-        [worktree.path, worktree.adminDir + "/HEAD", worktree.adminDir + "/index"].map { path in
-            var status = stat()
-            guard stat(path, &status) == 0 else { return "-" }
-            return "\(status.st_mtimespec.tv_sec).\(status.st_mtimespec.tv_nsec)"
-        }.joined(separator: ":")
+        WorktreeGit.signature([worktree.path, worktree.adminDir + "/HEAD", worktree.adminDir + "/index"])
     }
 }

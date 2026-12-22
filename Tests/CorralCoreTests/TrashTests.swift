@@ -30,7 +30,7 @@ struct WorktreeTrashTests {
             checkedOut: { _, _ in false },
             unsaved: { _, _ in unsaved },
             staged: { _ in staged.map { $0 ? [extra] : [] } },
-            work: { _ in GitState(changes: changes.count, unsavedCommits: 0, checkedAt: Date()) },
+            work: { _ in GitState(changes: changes.count, unsavedCommits: 0, changedBytes: UInt64(changes.count) << 10, checkedAt: Date()) },
             contents: { worktree in
                 guard !unreadable else { return nil }
                 return WorktreeContents(plan: SavePlan(files: changes.compactMap { path in

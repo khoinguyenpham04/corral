@@ -8,6 +8,8 @@ public struct LandingRecord: Codable, Sendable, Hashable {
     public var head: String
     /// The commits of the branches it was compared with, local first.
     public var targets: [String]
+    /// What's written down is only ever `landed` or `open`, which every Corral that shares the
+    /// file can read. Whether anything was committed there is read from its logs each time.
     public var landing: Landing
 
     public init(head: String, targets: [String], landing: Landing) {
@@ -61,15 +63,73 @@ enum LandingCheck {
     }
 
     /// Where each worktree's commit stands, by path, reusing what `store` remembers while
-    /// neither the commit nor the default branch has moved, and saving what's new.
-    static func landings(_ worktrees: [LinkedWorktree], store: WorktreeStore, run: Run = git) -> [String: Landing] {
-        let records = records(worktrees, cached: store.landings, run: run)
-        store.saveLandings(records, checked: worktrees.map(\.path))
-        return records.mapValues(\.landing)
+    /// neither the commit nor the default branch has moved, and saving what's new. Worktrees
+    /// git can't answer for are left out.
+    static func landings(_ worktrees: [LinkedWorktree], store: WorktreeStore, run: Run = git) -> [String: LandingRecord] {
+        var records = records(worktrees, cached: store.landings, run: run)
+        store.saveLandings(records.filter { $0.value.landing != .noBase }, checked: worktrees.map(\.path))
+        // One that's all in the default branch may never have had anything committed in it.
+        let landed = worktrees.filter { records[$0.path]?.landing.isDone == true }
+        for (worktree, made) in zip(landed, concurrentMap(landed) { madeCommits(in: $0, run: run) }) where made == false {
+            if case let .landed(into: base)? = records[worktree.path]?.landing { records[worktree.path]?.landing = .empty(base: base) }
+        }
+        return records
+    }
+
+    /// Whether anything was ever committed in a worktree or on the branch it's on, from the
+    /// logs git keeps of both. Nil when git couldn't read them.
+    static func madeCommits(in worktree: LinkedWorktree, run: Run) -> Bool? {
+        let common = Paths.parent(Paths.parent(worktree.adminDir))
+        let head = WorktreeCatalog.read(worktree.adminDir + "/HEAD") ?? ""
+        let branch = head.hasPrefix("ref: ") ? String(head.dropFirst("ref: ".count)) : nil
+        // A reftable repository keeps its logs in tables only git can read.
+        if WorktreeCatalog.isDirectory(common + "/reftable") {
+            var refs = ["HEAD"]
+            if let named = run(worktree.path, ["symbolic-ref", "-q", "HEAD"], [:]), named.status == 0 {
+                refs.append(named.output.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            for ref in refs {
+                guard let log = run(worktree.path, ["reflog", "show", "--format=%gs", ref], [:]), log.status == 0 else { return nil }
+                if log.output.split(separator: "\n").contains(where: madeCommit) { return true }
+            }
+            return false
+        }
+        // Each line: the old and new commit, who and when, a tab, and what was done.
+        let logs = [worktree.adminDir + "/logs/HEAD"] + (branch.map { [common + "/logs/" + $0] } ?? [])
+        for log in logs {
+            guard let data = FileManager.default.contents(atPath: log) else {
+                // No log is a branch nothing has happened to since it was fetched or packed.
+                if access(log, F_OK) == 0 { return nil }
+                continue
+            }
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                if let tab = line.firstIndex(of: "\t"), madeCommit(line[line.index(after: tab)...]) { return true }
+            }
+        }
+        return false
+    }
+
+    /// Whether a log entry is a commit being made: a commit, amend, cherry-pick, revert, a
+    /// patch applied, a merge, or a rebase copying one. Moving to a commit someone else made (a
+    /// checkout, a reset, a fast-forward, a rebase's start and finish) isn't.
+    static func madeCommit(_ entry: Substring) -> Bool {
+        guard let colon = entry.firstIndex(of: ":") else { return false }
+        let action = entry[..<colon]
+        // The message can be anything, but a commit is a commit.
+        let command = action.prefix { $0 != " " }
+        if command == "commit" { return true }
+        if entry.lowercased().hasSuffix(": fast-forward") { return false }
+        switch command {
+        case "cherry-pick", "revert", "am", "merge": return true
+        // git pull logs what it did: a merge, or a rebase's steps.
+        case "rebase", "pull": return !["(start)", "(finish)", "(abort)", "finished"].contains { action.hasSuffix($0) }
+        default: return false
+        }
     }
 
     /// The records for `worktrees`, from `cached` where nothing moved and from git otherwise.
-    /// Worktrees git can't answer for, or whose repository has no default branch, are left out.
+    /// Worktrees git can't answer for are left out; ones whose repository has no default branch
+    /// say so.
     static func records(_ worktrees: [LinkedWorktree], cached: [String: LandingRecord], run: Run) -> [String: LandingRecord] {
         let groups = Dictionary(grouping: worktrees, by: \.repoPath).sorted { $0.key < $1.key }
         let repositories = concurrentMap(groups) { repoPath, worktrees in repository(repoPath, worktrees, run: run) }
@@ -80,7 +140,7 @@ enum LandingCheck {
         for (index, repository) in repositories.enumerated() {
             guard let repository else { continue }
             let targets = repository.targets.map(\.commit)
-            for (path, head) in repository.heads where cached[path].map({ $0.head != head || $0.targets != targets }) ?? true {
+            for (path, head) in repository.heads where !targets.isEmpty && cached[path].map({ $0.head != head || $0.targets != targets }) ?? true {
                 questions.insert(Question(repository: index, head: head))
             }
         }
@@ -101,7 +161,9 @@ enum LandingCheck {
             guard let repository else { continue }
             let targets = repository.targets.map(\.commit)
             for (path, head) in repository.heads {
-                if let record = cached[path], record.head == head, record.targets == targets {
+                if targets.isEmpty {
+                    records[path] = LandingRecord(head: head, targets: [], landing: .noBase)
+                } else if let record = cached[path], record.head == head, record.targets == targets {
                     records[path] = record
                 } else if let landing = found[Question(repository: index, head: head)] {
                     records[path] = LandingRecord(head: head, targets: targets, landing: landing)
@@ -111,17 +173,19 @@ enum LandingCheck {
         return records
     }
 
-    /// The commits `worktrees` are on and the branches to compare them with: two git calls.
-    /// Nil when git didn't answer or the repository has no default branch.
+    /// The commits `worktrees` are on and the branches to compare them with: two git calls, or
+    /// a few more when the default branch isn't called main or master. Nil when git didn't answer.
     static func repository(_ path: String, _ worktrees: [LinkedWorktree], run: Run) -> Repository? {
         guard let first = worktrees.first,
               let listed = run(path, ["worktree", "list", "--porcelain", "-z"], [:]), listed.status == 0,
-              let targets = targets(path, run: run), !targets.isEmpty
+              let targets = targets(path, checkedOut: linkedBranches(inPorcelain: listed.output), run: run)
         else { return nil }
         let commits = heads(inPorcelain: listed.output)
+        // Only when some path goes through a symlink, which git resolves.
+        lazy var resolved = Dictionary(commits.map { (WorktreeCatalog.resolved($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
         var heads: [String: String] = [:]
         for worktree in worktrees {
-            if let head = commits[worktree.path] ?? commits.first(where: { WorktreeCatalog.same($0.key, worktree.path) })?.value {
+            if let head = commits[worktree.path] ?? resolved[WorktreeCatalog.resolved(worktree.path)] {
                 heads[worktree.path] = head
             }
         }
@@ -148,9 +212,27 @@ enum LandingCheck {
         return heads
     }
 
+    /// The branches the linked worktrees have checked out: every one but the first listed, which
+    /// is the main checkout's.
+    static func linkedBranches(inPorcelain output: String) -> Set<String> {
+        var worktrees = 0
+        var branches = Set<String>()
+        for field in output.split(separator: "\0") {
+            if field.hasPrefix("worktree ") {
+                worktrees += 1
+            } else if worktrees > 1, field.hasPrefix("branch ") {
+                branches.insert(String(field.dropFirst("branch ".count)))
+            }
+        }
+        return branches
+    }
+
     /// The default branch, local first: the branch origin/HEAD names, both the local one and
-    /// the remote's; without origin/HEAD, main, or else master. Empty when there's none.
-    static func targets(_ repoPath: String, run: Run) -> [Target]? {
+    /// the remote's; without origin/HEAD, main, or else master, or else the branch git is set
+    /// to start repositories on, or else the only local branch, unless it's a linked worktree's
+    /// (`checkedOut`), which would be comparing it with itself. Empty when there's none. Nil
+    /// when git didn't answer.
+    static func targets(_ repoPath: String, checkedOut: Set<String> = [], run: Run) -> [Target]? {
         func refs(_ patterns: [String]) -> [String: (commit: String, tree: String, symref: String)]? {
             guard let result = run(repoPath, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(tree)%00%(symref)"] + patterns, [:]),
                   result.status == 0
@@ -176,7 +258,19 @@ enum LandingCheck {
         } else if let first = ["main", "master"].first(where: { found["refs/heads/" + $0] != nil || found["refs/remotes/origin/" + $0] != nil }) {
             name = first
         } else {
-            return []
+            // Exits 1 when it isn't set.
+            guard let configured = run(repoPath, ["config", "--get", "init.defaultBranch"], [:]), configured.status <= 1 else { return nil }
+            let initial = configured.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let named = initial.isEmpty ? [:] : refs(["refs/heads/" + initial, "refs/remotes/origin/" + initial]) else { return nil }
+            if !named.isEmpty {
+                name = initial
+                found.merge(named) { $1 }
+            } else {
+                guard let local = refs(["refs/heads"]) else { return nil }
+                guard local.count == 1, let only = local.first, !checkedOut.contains(only.key) else { return [] }
+                name = String(only.key.dropFirst("refs/heads/".count))
+                found.merge(local) { $1 }
+            }
         }
         var targets: [Target] = []
         for (ref, label) in [("refs/heads/" + name, name), ("refs/remotes/origin/" + name, "origin/" + name)] {
