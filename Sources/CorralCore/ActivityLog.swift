@@ -31,16 +31,24 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         public var command: String
     }
 
-    /// A worktree's uncommitted changes, saved to git before it moved to the Trash.
+    /// What Corral kept a copy of before a worktree moved to the Trash.
     public struct Saved: Codable, Sendable, Hashable {
+        /// Files with work in them: changed, new or deleted.
         public var changes: Int
-        /// `refs/corral/saved/...`; `git stash apply` on it brings the changes back.
-        public var ref: String
+        /// Files git ignores.
+        public var ignored: Int
+        /// The copy's folder, under Corral's Saved folder.
+        public var copy: String
 
-        public init(changes: Int, ref: String) {
+        public init(changes: Int, ignored: Int = 0, copy: String) {
             self.changes = changes
-            self.ref = ref
+            self.ignored = ignored
+            self.copy = copy
         }
+
+        /// Always nil: there are no refs any more. Only here until the panel says how to restore
+        /// a copy instead.
+        public var ref: String? { nil }
     }
 
     public var id: UUID
@@ -52,7 +60,7 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
     /// What it freed: memory for stops and hibernates, disk for a worktree moved to the Trash.
     public var memory: UInt64
     public var processes: [Process]
-    /// For a worktree moved to the Trash, the changes saved to git first.
+    /// For a worktree moved to the Trash, the copy made of what was in it first.
     public var saved: Saved?
 
     public init(
@@ -87,9 +95,9 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         saved = try? container.decodeIfPresent(Saved.self, forKey: .saved)
     }
 
-    /// "saved 3 changes to refs/corral/saved/x".
+    /// "saved 3 changed files and 12 others", or nil when there was nothing to save.
     public var savedSummary: String? {
-        saved.map { "saved \($0.changes == 1 ? "1 change" : "\($0.changes) changes") to \($0.ref)" }
+        saved.flatMap { SavePlan.summary(changes: $0.changes, ignored: $0.ignored) }.map { "saved " + $0 }
     }
 
     public init(_ action: Action, _ group: ProcessGroup, checkout: String?, source: Source, date: Date = Date()) {
@@ -104,10 +112,16 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     public init(_ action: Action, _ worktree: TrashedWorktree, source: Source, date: Date = Date()) {
-        let saved = action == .trashed ? worktree.saved.map { Saved(changes: worktree.savedChanges ?? 0, ref: $0) } : nil
+        let saved = action == .trashed
+            ? worktree.saved.map { Saved(changes: worktree.savedChanges ?? 0, ignored: worktree.savedIgnored ?? 0, copy: $0) } : nil
         self.init(
             date: date, action: action, source: source, title: worktree.name, checkout: worktree.repoName, memory: worktree.freeable, saved: saved
         )
+    }
+
+    /// A worktree made again from its copy.
+    public init(_ action: Action, _ copy: SavedCopy, source: Source, date: Date = Date()) {
+        self.init(date: date, action: action, source: source, title: copy.name, checkout: copy.repoName, memory: 0)
     }
 }
 

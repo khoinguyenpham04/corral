@@ -131,7 +131,8 @@ struct Output {
     }
 
     /// "Oct 16 15:02  stopped     astro dev :4323     post-haste      2.3 GB  from the panel".
-    func activityLine(_ entry: ActivityEntry) {
+    /// `copies` are the names of the saved copies there still are.
+    func activityLine(_ entry: ActivityEntry, copies: Set<String>) {
         let date = entry.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
         let verb: String
         switch entry.action {
@@ -145,10 +146,45 @@ struct Output {
         }
         let memory = [.woke, .forgot, .restored].contains(entry.action) ? "" : Format.bytes(entry.memory)
         line(dim(fit(date, 15)) + verb + fit(entry.title, max(20, width - 76)) + dim(fit(entry.checkout ?? "", 22)) + right(memory, 8) + "  " + dim(entry.source.label))
-        // Where its uncommitted changes went, so they can be found after the Trash is emptied.
-        if let summary = entry.savedSummary, let ref = entry.saved?.ref {
-            line(String(repeating: " ", count: 27) + dim(summary + " · git stash apply " + ref))
+        // What's in its copy, and how to get it back while the copy is still there.
+        guard let saved = entry.saved, copies.contains(saved.copy) else { return }
+        let restore = "corral restore " + saved.copy.suffix(8)
+        line(String(repeating: " ", count: 27) + dim([entry.savedSummary, restore].compactMap { $0 }.joined(separator: " · ")))
+    }
+
+    /// "Put back table-color · ~/dev/meadow/.claude/worktrees/table-color", and why it isn't on its branch.
+    func restored(_ name: String, to path: String, branch: String?, reason: WorktreeTrash.OffBranch.Reason? = nil) {
+        let branch = branch ?? "its branch"
+        let note = switch reason {
+        case nil: ""
+        case .moved?: ". \(branch) has moved on since, so it's detached: git switch \(branch) to catch up"
+        case .taken?: ". \(branch) is checked out in another worktree now, so it's detached"
+        case .unknown?: ". Git couldn't put it back on \(branch), so it's detached"
         }
+        line("Put back " + bold(name) + dim(" · " + Format.path(path) + note))
+    }
+
+    /// The worktrees there's still a copy of, newest first: what `corral restore` takes, its name
+    /// and repo, when it went, what the copy has, and where the worktree is.
+    func saved(_ copies: [SavedCopy], in folder: URL) {
+        guard !copies.isEmpty else {
+            line(dim("No saved copies. Corral keeps one of each worktree it moves to the Trash, until you delete it."))
+            return
+        }
+        let bytes = Format.bytes(copies.reduce(0) { $0 + $1.plan.bytes })
+        line(bold("Saved copies") + dim(" · \(copies.count) · ") + bytes)
+        let nameWidth = min(max(20, width - 84), max(12, (copies.map(\.label.count).max() ?? 0) + 2))
+        let now = Date()
+        for copy in copies {
+            var what = copy.plan.summary ?? "nothing git doesn't have"
+            if !copy.plan.leftOut.isEmpty { what += ", \(copy.plan.leftOut.count) too big to keep" }
+            line(
+                dim(fit(String(copy.folder.suffix(8)), 10)) + fit(copy.label, nameWidth) + dim(fit(copy.repoName, 16))
+                    + dim(fit(Format.ago(now.timeIntervalSince(copy.cleanedAt)), 12)) + (copy.isInTrash ? moon(fit("in the Trash", 14)) : dim(fit("not in Trash", 14))) + what
+            )
+        }
+        line("")
+        line(dim("Bring one back by its name or ID with ") + bold("corral restore NAME") + dim(". Copies are in " + Format.path(folder.path)))
     }
 
     /// Idle worktrees in their tiers, ready first, each biggest first by what moving it to the

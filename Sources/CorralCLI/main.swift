@@ -18,13 +18,15 @@ USAGE
   corral stop PID…                stop the process group a PID belongs to
       --force                       also stop agents mid-task, and things another app owns
   corral disk                     idle worktrees: which are done, and what each frees
+  corral saved                    copies of worktrees Corral moved to the Trash
+  corral restore NAME             bring a worktree back, from the Trash or from its copy
   corral log [--all]              what Corral stopped, hibernated and woke, newest last
   corral status                   one line, for shell prompts and status bars
   corral version [--check]        this version; --check asks GitHub for a newer one
   corral update                   install the newest release and reopen Corral
   corral snapshot [--raw]         JSON snapshot for debugging (--raw adds the process table)
 
-  --json works with ls, agents, disk and status. IDs are PIDs or session-id prefixes.
+  --json works with ls, agents, disk, saved and status. IDs are PIDs or session-id prefixes.
 """
 
 var arguments = Array(CommandLine.arguments.dropFirst())
@@ -115,6 +117,28 @@ struct TieredReport: Encodable {
         try container.encode(report.worktrees.map { Row(item: $0, tier: $0.tier(now: now)) }, forKey: .worktrees)
         try container.encodeIfPresent(report.progress, forKey: .progress)
     }
+}
+
+/// `corral saved --json`: a copy as it encodes, with where it is and whether its worktree is
+/// still in the Trash.
+struct ListedCopy: Encodable {
+    let copy: SavedCopy
+
+    enum Keys: String, CodingKey { case folder, isInTrash }
+
+    func encode(to encoder: Encoder) throws {
+        try copy.encode(to: encoder)
+        var container = encoder.container(keyedBy: Keys.self)
+        try container.encode(SavedCopies.shared.folder.appendingPathComponent(copy.folder).path, forKey: .folder)
+        try container.encode(copy.isInTrash, forKey: .isInTrash)
+    }
+}
+
+/// Every copy, after a look at where its worktree is now: Corral may not have been running when
+/// the Trash was emptied or something was put back.
+func savedCopies() -> [SavedCopy] {
+    WorktreeTrash.settle(store: .shared)
+    return SavedCopies.shared.list(trashed: WorktreeStore.shared.trashed)
 }
 
 let engine = Engine()
@@ -280,6 +304,45 @@ case "disk":
     )
     if json { emit(TieredReport(report: report, now: Date())) } else { out.disk(report) }
 
+case "saved":
+    let copies = savedCopies()
+    if json { emit(copies.map(ListedCopy.init)) } else { out.saved(copies, in: SavedCopies.shared.folder) }
+
+case "restore":
+    guard let name = positional().first else { fail("usage: corral restore NAME, with a name from corral saved") }
+    let copies = savedCopies()
+    let trashed = WorktreeStore.shared.trashed
+    // Worktrees an older Corral moved have no copy, and can still come back from the Trash.
+    let bare = trashed.filter { item in !copies.contains { $0.id == item.id || $0.folder == item.saved } }
+    let wanted = name.lowercased()
+    let others = bare.filter { $0.name.lowercased() == wanted }
+    var named = copies.filter { [$0.folder, $0.name, $0.title].contains { $0?.lowercased() == wanted } }
+    if named.isEmpty, others.isEmpty, wanted.count >= 4 { named = copies.filter { $0.folder.suffix(8).hasPrefix(wanted) } }
+    guard !(named.isEmpty && others.isEmpty) else { fail("no saved copy is called \(name); see corral saved") }
+    guard named.count + others.count == 1 else {
+        guard let first = named.first else { fail("\(others.count) worktrees in the Trash are called \(name): put back the one you want in Finder") }
+        out.saved(named, in: SavedCopies.shared.folder)
+        fail("\(named.count + others.count) worktrees are called \(name): pick one by the ID in front of it, like corral restore \(first.folder.suffix(8))")
+    }
+    if let id = others.first?.id ?? named.first(where: \.isInTrash).map({ copy in trashed.first { $0.id == copy.id || $0.saved == copy.folder }?.id ?? copy.id }) {
+        let result = WorktreeTrash.putBack([id], store: .shared)
+        activity.append((result.restored + result.offBranch.map(\.worktree) + result.unlinked).map { ActivityEntry(.restored, $0, source: .cli) })
+        if let failure = result.failed.first { fail(failure.reason) }
+        if let item = result.restored.first { out.restored(item.name, to: item.path, branch: item.branch) }
+        if let off = result.offBranch.first { out.restored(off.worktree.name, to: off.worktree.path, branch: off.worktree.branch, reason: off.reason) }
+        if let item = result.unlinked.first {
+            out.line("Put back \(item.name)" + out.dim(" · \(Format.path(item.path)). Git no longer lists it as a worktree, but its files are all there."))
+        }
+    } else if let copy = named.first {
+        out.line(out.dim("Making \(copy.label) again…"))
+        switch SavedCopies.shared.restore(copy) {
+        case .onBranch: out.restored(copy.label, to: copy.path, branch: copy.branch)
+        case let .offBranch(reason): out.restored(copy.label, to: copy.path, branch: copy.branch, reason: reason)
+        case let .failed(reason): fail(reason)
+        }
+        activity.append([ActivityEntry(.restored, copy, source: .cli)])
+    }
+
 case "log":
     let entries = activity.recent(limit: arguments.contains("--all") ? .max : 30).reversed()
     if json {
@@ -287,7 +350,8 @@ case "log":
     } else if entries.isEmpty {
         out.line(out.dim("Corral hasn't stopped, hibernated or woken anything yet."))
     } else {
-        for entry in entries { out.activityLine(entry) }
+        let copies = Set(SavedCopies.shared.list().map(\.folder))
+        for entry in entries { out.activityLine(entry, copies: copies) }
         out.line(out.dim("Log: " + Format.path(activity.url.path)))
     }
 
