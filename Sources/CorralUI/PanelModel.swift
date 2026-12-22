@@ -20,10 +20,10 @@ public struct PanelActions {
     public var installUpdate: @MainActor (UpdateCheck.Release) -> Void = { _ in }
     public var wake: @MainActor ([HibernationRecord]) -> Void = { _ in }
     public var forget: @MainActor ([HibernationRecord]) -> Void = { _ in }
-    /// Moves idle worktrees to the Trash, confirmed in place with a two-click button.
-    public var trash: @MainActor ([IdleWorktree]) -> Void = { _ in }
-    /// Asks in a dialog first, for moving several at once.
-    public var confirmTrash: @MainActor ([IdleWorktree]) -> Void = { _ in }
+    /// Moves one idle worktree to the Trash, confirmed in place with a two-click button. If
+    /// a look inside finds anything uncommitted, or anything that wouldn't be saved, it opens
+    /// the review instead.
+    public var trash: @MainActor (IdleWorktree) -> Void = { _ in }
     /// Opens the review before a clean-up with these worktrees, and starts checking each.
     public var review: @MainActor ([IdleWorktree]) -> Void = { _ in }
     public var cancelReview: @MainActor () -> Void = {}
@@ -68,48 +68,6 @@ public struct Toast: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The review before a clean-up: every worktree that would go, what Corral would save from
-/// each and what it wouldn't, checked while it's being read.
-public struct CleanUpReview: Sendable {
-    public enum Check: Sendable {
-        case checking
-        case ready(SavePlan)
-        /// It stays, and why.
-        case stays(String)
-    }
-
-    public struct Row: Sendable, Identifiable {
-        public var item: IdleWorktree
-        public var check: Check
-        /// Left checked by the person, so it goes when it can.
-        public var included: Bool
-        public var id: String { item.id }
-
-        public init(item: IdleWorktree, check: Check = .checking, included: Bool = true) {
-            self.item = item
-            self.check = check
-            self.included = included
-        }
-    }
-
-    public var rows: [Row]
-    /// When it opened: a click meant for the button that opened it doesn't count as the go-ahead.
-    public var openedAt: Date
-
-    public init(rows: [Row], openedAt: Date = Date()) {
-        self.rows = rows
-        self.openedAt = openedAt
-    }
-
-    /// The ones that will move: checked by Corral, and left checked by the person.
-    public var going: [Row] {
-        rows.filter { if case .ready = $0.check { $0.included } else { false } }
-    }
-    public var isChecking: Bool {
-        rows.contains { if case .checking = $0.check { $0.included } else { false } }
-    }
-}
-
 /// The panel's two views: what's using memory, by worktree, and what idle worktrees take on disk.
 public enum PanelTab: String, Sendable {
     case memory, disk
@@ -134,7 +92,9 @@ public final class PanelModel {
     /// Bumped each time the panel opens, to replay the header's entrance.
     public var openCount = 0
     /// The Stop button waiting for its second click. Only one is armed at a time.
-    public private(set) var armed: String?
+    public private(set) var armed: String? {
+        didSet { if armed == nil, isBehind { layOut() } }
+    }
     @ObservationIgnored private var disarming: Task<Void, Never>?
     /// The card that explains the panel, shown until it's dismissed.
     public var showsWelcome = false
@@ -144,24 +104,51 @@ public final class PanelModel {
     public var activity: [ActivityEntry] = []
     /// Linked worktrees with nothing running in them, and what moving each to the Trash
     /// frees. Nil until Corral has looked for them.
-    public var disk: DiskReport? {
-        didSet { forgetUnchecked() }
+    public var disk: DiskReport? { didSet { layOut() } }
+    /// Worktrees Corral cleaned up and can bring back, newest first.
+    public var savedCopies: [SavedCopy] = [] { didSet { layOut() } }
+    /// The Disk tab's list, sorted, searched and laid out.
+    public private(set) var list = DiskList()
+    /// What the Disk tab's search field says. Searching opens the sections it finds something in.
+    public var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            foldedInSearch = []
+            layOut(moving: true)
+        }
     }
+    /// The search field is showing though the list is short, because someone asked with ⌘F.
+    public var searching = false
+    /// Disk sections folded down to their header.
+    public var folded: Set<DiskList.SectionID> = [.tier(.keep), .pending, .recent] { didSet { layOut(moving: true) } }
+    /// The same while searching, when every section starts open.
+    @ObservationIgnored private var foldedInSearch: Set<DiskList.SectionID> = []
+    /// The pointer is on the list, so rows keep their places while new measurements come in.
+    @ObservationIgnored public var pointsAtList = false {
+        didSet { if oldValue, !pointsAtList { layOut() } }
+    }
+    /// How far the list is scrolled, to come back to after the review.
+    @ObservationIgnored var listTop: CGFloat = 0
+    /// Something changed while the list was holding still.
+    @ObservationIgnored private var isBehind = false
     /// The review before a clean-up, while it's open. It takes the Disk tab's place.
     public var review: CleanUpReview?
     /// How far a clean-up under way has got.
-    public var cleaning: DiskReport.Progress?
-    /// Worktrees Corral cleaned up and can bring back, newest first.
-    public var savedCopies: [SavedCopy] = []
+    public internal(set) var cleaning: DiskReport.Progress?
+    /// Someone pressed Stop: the clean-up ends with the worktree it's on.
+    public internal(set) var stopsCleaning = false
     /// Worktrees going to the Trash right now. Their rows say so and offer nothing to click.
     public var trashing: Set<String> = []
-    /// Ready worktrees the user unchecked, by path: Clean Up leaves them where they are. One
-    /// that leaves Ready is forgotten, so it comes back checked.
-    public var unchecked: Set<String> = []
-    /// Disk sections showing all their rows instead of the first few.
-    public var showsAllIn: Set<Tier> = []
-    /// Disk sections folded down to their header. Keeping starts folded.
-    public var foldedTiers: Set<Tier> = [.keep]
+    /// Worktrees coming back right now.
+    public var restoring: Set<UUID> = []
+    /// Where the keyboard is on the Disk tab. Nil until a key moves it there.
+    public internal(set) var stop: DiskStop?
+    /// The row, header or review row it's on, in the list.
+    public internal(set) var cursor: String?
+    /// A menu the keyboard asked for, open until it's been shown.
+    var opensMenu: DiskStop?
+    /// It's on that row's button rather than the row.
+    public internal(set) var onButton = false
     /// Free space on the home disk, for the heads-up when it's nearly full.
     public var volume: VolumeSpace?
     /// "Later" on that heads-up hides it until then.
@@ -173,7 +160,17 @@ public final class PanelModel {
     /// For the welcome card's setup buttons.
     public var opensAtLogin = false
     public var commandLineToolPath: String?
-    public var now: Date
+    public var now: Date {
+        didSet {
+            let current = Self.minute(now)
+            guard current != minute else { return }
+            minute = current
+            layOut()
+        }
+    }
+    /// `now` to the minute, for the text that counts in minutes, hours and days: reading this
+    /// instead spares a row from being drawn again with every sample.
+    public private(set) var minute: Date
     public let settings: CorralSettings
     @ObservationIgnored public var actions = PanelActions()
 
@@ -182,6 +179,11 @@ public final class PanelModel {
         self.hibernated = hibernated
         self.settings = settings
         self.now = now
+        minute = Self.minute(now)
+    }
+
+    private static func minute(_ date: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
     }
 
     public var idleThreshold: TimeInterval { TimeInterval(settings.idleMinutes * 60) }
@@ -231,32 +233,11 @@ public final class PanelModel {
         return !leaked.isEmpty && leaked.count == checkout.groups.count ? leaked : []
     }
 
-    /// What Clean Up moves: the Ready worktrees still checked, minus any already on their way.
-    public var cleanUp: [IdleWorktree] {
-        guard canAct, let disk else { return [] }
-        return disk.ready(now: now).filter { !unchecked.contains($0.id) && !trashing.contains($0.id) }
-    }
-
-    public func isChecked(_ item: IdleWorktree) -> Bool { !unchecked.contains(item.id) }
-
-    /// Puts a Ready worktree in Clean Up, or leaves it out.
-    public func setChecked(_ item: IdleWorktree, _ checked: Bool) {
-        disarm()
-        if checked { unchecked.remove(item.id) } else { unchecked.insert(item.id) }
-    }
-
-    /// Unchecking lasts only while a worktree is Ready.
-    private func forgetUnchecked() {
-        guard !unchecked.isEmpty else { return }
-        let ready = Set(disk?.ready(now: now).map(\.id) ?? [])
-        let kept = unchecked.intersection(ready)
-        if kept != unchecked { unchecked = kept }
-    }
-
     /// Switches tabs on the panel's spring, from the tabs or ⌘1 and ⌘2.
     public func select(_ tab: PanelTab) {
         guard tab != self.tab else { return }
         disarm()
+        stop = nil
         withAnimation(Motion.layout) { self.tab = tab }
     }
 
@@ -274,11 +255,11 @@ public final class PanelModel {
     }
 
     /// Arms a Stop button for its second click, until it's used or a few seconds pass.
-    public func arm(_ id: String) {
+    public func arm(_ id: String, for seconds: Double = 4) {
         armed = id
         disarming?.cancel()
         disarming = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, self?.armed == id else { return }
             self?.armed = nil
         }
@@ -289,12 +270,45 @@ public final class PanelModel {
         armed = nil
     }
 
+    /// Sorts, searches and lays out the Disk tab's list again. It holds still while a row's
+    /// button waits for its second click, and catches up after; `moving` is for changes someone
+    /// just asked for, which always go through.
+    private func layOut(moving: Bool = false) {
+        guard moving || armed?.hasPrefix(Self.rowPrefix) != true else {
+            isBehind = true
+            return
+        }
+        isBehind = false
+        let next = DiskList(
+            disk, copies: savedCopies, now: now, sort: settings.diskSort, query: query,
+            folded: query.isEmpty ? folded : foldedInSearch, keeping: pointsAtList && !moving ? list : nil
+        )
+        if next != list { list = next }
+    }
+
+    /// Orders the list another way, and remembers it.
+    public func sort(by sort: DiskSort) {
+        settings.diskSort = sort
+        layOut(moving: true)
+    }
+
+    /// Folds a section down to its header, or opens it.
+    public func toggleSection(_ id: DiskList.SectionID) {
+        disarm()
+        if query.isEmpty {
+            folded.formSymmetricDifference([id])
+        } else {
+            foldedInSearch.formSymmetricDifference([id])
+            layOut(moving: true)
+        }
+    }
+
     public func toggle(_ id: String) {
         if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
     }
 
-    /// What the heads-up above the list says: the disk is nearly full, and idle worktrees on it
-    /// that are safe to move could free at least a gigabyte. Quiet on the Disk tab or after Later.
+    /// What the heads-up above the list says: the disk is nearly full, and cleaning up the idle
+    /// worktrees on it that Corral can move could free at least a gigabyte. Quiet on the Disk tab or after Later.
     public var diskNudge: (volume: VolumeSpace, freeable: UInt64)? {
         guard let volume, volume.isLow, let disk, tab != .disk else { return nil }
         if let until = diskNudgeHiddenUntil, until > now { return nil }

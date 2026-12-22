@@ -24,10 +24,15 @@ struct PanelBody: View {
     @State private var folds = FoldTracker()
     @State private var focus = Focus()
 
+    nonisolated static let listSpace = "list"
+
     var body: some View {
         VStack(spacing: 0) {
             HeaderView(model: model)
             DashRule(color: palette.rim).padding(.horizontal, Metrics.inset)
+            if model.tab == .disk, model.showsTools {
+                DiskTools(model: model).transition(.opacity)
+            }
             list
             DashRule(color: palette.rim).padding(.horizontal, Metrics.inset)
             FooterView(model: model)
@@ -69,7 +74,19 @@ struct PanelBody: View {
                     }
                 }
                 .scrollIndicators(.never)
+                .coordinateSpace(.named(Self.listSpace))
                 .frame(height: min(max(contentHeight, 40), model.maxListHeight))
+                // The line the keyboard is on stays in view.
+                .onChange(of: model.cursor) { if model.stop == .list, let cursor = model.cursor { proxy.scrollTo(cursor) } }
+                // The review starts at its top, and the list comes back where it was.
+                .onChange(of: model.review == nil) { _, closed in
+                    guard closed, let line = model.list.firstShown(at: model.listTop) else {
+                        proxy.scrollTo("top", anchor: .top)
+                        return
+                    }
+                    proxy.scrollTo(line, anchor: .top)
+                }
+                .onChange(of: model.query) { proxy.scrollTo("top", anchor: .top) }
                 // A row opened near the bottom scrolls up into view.
                 .onChange(of: model.expanded) { old, new in
                     guard let opened = new.subtracting(old).first else { return }
@@ -220,7 +237,7 @@ struct HeaderView: View {
     /// The big number: worktree memory, or what idle worktrees free. It rolls from one to the other.
     private var figure: some View {
         let memory = model.tab == .memory
-        let bytes = memory ? model.snapshot.trackedMemory : model.disk?.freeable
+        let bytes = memory ? model.snapshot.trackedMemory : model.disk == nil ? nil : model.list.freeable
         let parts = bytes.map(Format.bytesParts) ?? (value: "—", unit: "")
         return HStack(alignment: .lastTextBaseline, spacing: 5) {
             Text(parts.value)
@@ -271,16 +288,16 @@ struct HeaderView: View {
     }
 
     @ViewBuilder private var bar: some View {
-        let snapshot = model.snapshot
         ZStack {
             if model.tab == .memory {
+                let snapshot = model.snapshot
                 SplitBar(
                     groups: Bars.memory(snapshot, palette: palette),
                     scale: max(snapshot.system.physical, snapshot.trackedMemory), reveal: sweep
                 )
                 .transition(.opacity)
             } else {
-                SplitBar(groups: model.disk.map { Bars.disk($0, now: model.now, palette: palette) } ?? [], scale: 0, reveal: sweep)
+                SplitBar(groups: Bars.disk(model.list, palette: palette), scale: 0, reveal: sweep)
                     .transition(.opacity)
             }
         }
@@ -295,10 +312,9 @@ struct HeaderView: View {
                 })
                 .transition(.opacity)
             } else {
-                let tiers = Set((model.disk?.worktrees ?? []).filter { ($0.usage?.freeable ?? 0) > 0 }.map { $0.tier(now: model.now) })
-                BarLegend(items: Tier.allCases.filter(tiers.contains).map {
-                    BarLegend.Item(label: DiskSection.label($0), fill: Bars.diskFill($0, palette))
-                })
+                let list = model.list
+                let tiers = [(Tier.ready, "Ready", list.ready), (.review, "Review", list.review), (.keep, "Keeping", list.keep)]
+                BarLegend(items: tiers.filter { DiskReport.freeable($0.2) > 0 }.map { BarLegend.Item(label: $0.1, fill: Bars.diskFill($0.0, palette)) })
                 .transition(.opacity)
             }
         }
@@ -473,7 +489,7 @@ struct MemoryControls: View {
                 }
             } else {
                 Spacer(minLength: 0)
-                ReadOnlyLabel()
+                ReadOnlyLabel(managed: model.settings.readOnlyIsManaged)
             }
             MoreMenu(model: model)
         }
@@ -482,46 +498,99 @@ struct MemoryControls: View {
     }
 }
 
-/// Clean Up: moves the checked Ready worktrees to the Trash, in two clicks.
+/// The Disk tab's footer: Review for what's checked; on the review page, Cancel and Move to
+/// Trash; and Stop while they're moving. Never two that could be mistaken for each other in
+/// one place at one time: Move to Trash ignores the first moment after it appears.
 struct DiskControls: View {
+    @Environment(\.palette) private var palette
     let model: PanelModel
 
     var body: some View {
-        let cleanUp = model.cleanUp
-        let ready = model.disk?.ready(now: model.now).filter { !model.trashing.contains($0.id) } ?? []
         HStack(spacing: 8) {
-            if let progress = model.disk?.progress {
-                Quiet(text: "Measuring \(progress.done) of \(progress.total)…")
-            } else if !cleanUp.isEmpty {
-                Quiet(text: "Branches always stay")
-            } else if model.canAct, !ready.isEmpty {
-                Quiet(text: "Nothing checked")
-            } else if model.canAct, model.disk?.worktrees.isEmpty == false, model.trashing.isEmpty {
-                Quiet(text: "Nothing ready to clean up")
-                    .help("Worktrees land in Ready once their work is in the default branch and nobody has edited them for a day.")
-            }
-            Spacer(minLength: 0)
             if !model.canAct {
-                ReadOnlyLabel()
-            } else if !cleanUp.isEmpty {
-                let count = cleanUp.count
-                let saves = cleanUp.reduce(0) { $0 + $1.saves }
-                let them = count == 1 ? "it" : "them"
-                TwoClickCapsule(
-                    id: "trash-all:" + cleanUp.map(\.id).sorted().joined(separator: ","), model: model,
-                    title: "Clean up \(count)", armedTitle: "Move \(count) to Trash", amount: DiskReport.freeable(cleanUp),
-                    help: "Moves the \(count == 1 ? "checked worktree" : "\(count) checked worktrees") to the Trash: \(count == 1 ? "its" : "their") work is in the default branch and nobody has edited \(them) for a day."
-                        + (saves > 0 ? " \(saves == 1 ? "1 uncommitted change is" : "\(saves) uncommitted changes are") saved to git first; git stash apply brings them back." : "")
-                        + " Branches stay. Corral checks each again right before moving it, and Undo puts \(them) back.",
-                    armedHelp: "Click again to move \(them) to the Trash. Branches stay\(saves > 0 ? ", uncommitted changes are saved to git first," : "") and files git ignores, like .env, go along."
-                ) {
-                    model.actions.trash(cleanUp)
-                }
-                .transition(.opacity)
+                if let progress = model.disk?.progress { Quiet(text: "Measuring \(progress.done) of \(progress.total)…") }
+                Spacer(minLength: 0)
+                ReadOnlyLabel(managed: model.settings.readOnlyIsManaged)
+                MoreMenu(model: model)
+            } else if let progress = model.cleaning {
+                cleaning(progress)
+            } else if let review = model.review {
+                reviewing(review)
+            } else {
+                choosing
+                MoreMenu(model: model)
             }
-            MoreMenu(model: model)
         }
-        .animation(Motion.swap, value: cleanUp.map(\.id))
+    }
+
+    @ViewBuilder private var choosing: some View {
+        let checked = model.checked
+        if let progress = model.disk?.progress {
+            Quiet(text: "Measuring \(progress.done) of \(progress.total)…")
+        } else if !checked.isEmpty {
+            Quiet(text: "Branches always stay")
+        } else if !model.list.ready.isEmpty || !model.list.review.isEmpty {
+            Quiet(text: "Check worktrees to clean them up")
+        } else if model.list.total > 0 {
+            Quiet(text: "Nothing to clean up yet")
+        }
+        Spacer(minLength: 0)
+        if !checked.isEmpty {
+            Button {
+                model.actions.review(checked)
+            } label: {
+                CapsuleLabel(title: "Review \(checked.count.formatted())…", amount: DiskReport.freeable(checked))
+            }
+            .buttonStyle(CapsuleStyle(kind: .ember))
+            .help("See everything that would go and what Corral saves first. Nothing moves yet.")
+            .keyRing(model.stop == .primary, radius: 14)
+            .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder private func reviewing(_ review: CleanUpReview) -> some View {
+        Button("Cancel") { model.actions.cancelReview() }
+            .buttonStyle(CapsuleStyle(kind: .quiet))
+            .help("Back to the list · Esc")
+            .keyRing(model.stop == .secondary, radius: 14)
+        Spacer(minLength: 0)
+        let count = review.wanted.count
+        Button {
+            model.confirmReview()
+        } label: {
+            CapsuleLabel(title: review.isChecking ? "Checking \(review.checked) of \(review.rows.count)…" : count == 0 ? "Nothing to move" : "Move \(count.formatted()) to Trash")
+        }
+        .buttonStyle(CapsuleStyle(kind: .fill))
+        .disabled(!review.isReady)
+        .help(review.isReady ? "Undo, or Recently cleaned up, brings them back." : review.isChecking ? "Ready once Corral has looked inside each one" : "")
+        .keyRing(model.stop == .primary, radius: 14)
+    }
+
+    @ViewBuilder private func cleaning(_ progress: DiskReport.Progress) -> some View {
+        Quiet(text: model.stopsCleaning ? "Stopping after this one…" : "Moving \(min(progress.done + 1, progress.total)) of \(progress.total)…")
+            .contentTransition(.numericText())
+        Spacer(minLength: 0)
+        Button("Stop") { model.stopCleaning() }
+            .buttonStyle(CapsuleStyle(kind: .quiet))
+            .disabled(model.stopsCleaning)
+            .help("Finish the one that's moving and leave the rest where they are")
+            .keyRing(model.stop == .primary, radius: 14)
+    }
+}
+
+/// A capsule's words, and the size they're about.
+struct CapsuleLabel: View {
+    let title: String
+    var amount: UInt64?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+            if let amount {
+                Text(Format.bytes(amount)).font(.system(size: 10.5, weight: .medium, design: .monospaced)).opacity(0.75)
+            }
+        }
+        .fixedSize()
     }
 }
 
@@ -543,12 +612,13 @@ struct Quiet: View {
 
 struct ReadOnlyLabel: View {
     @Environment(\.palette) private var palette
+    var managed = false
 
     var body: some View {
         Label("Read-only", systemImage: "lock")
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(palette.text3)
-            .help("Read-only mode is on: Corral shows memory and disk use, and never stops or moves anything. Change it in Settings.")
+            .help("Corral only shows what's there. It never stops or moves anything. " + (managed ? "Your organization turned this on." : "You can change this in Settings."))
     }
 }
 
@@ -557,23 +627,21 @@ struct MoreMenu: View {
     let model: PanelModel
 
     var body: some View {
-        if model.scrolls {
-            Menu {
-                Button("Settings…") { model.actions.openSettings() }
-                Button("Check for Updates") { model.actions.checkForUpdates() }
-                Button("Send Feedback…") { model.actions.sendFeedback() }
-                Button("Refresh") { model.actions.refresh() }
-                Divider()
-                Button("Quit Corral") { model.actions.quit() }
-            } label: {
-                dots
+        Button { model.opensMenu = .more } label: { dots }
+            .buttonStyle(Pressable())
+            .help("Settings, updates and more")
+            .accessibilityLabel("More")
+            .keyRing(model.stop == .more, radius: 8)
+            .popUpMenu(.more, model: model) {
+                [
+                    PopUpItem("Settings…", key: ",") { model.actions.openSettings() },
+                    PopUpItem("Check for Updates") { model.actions.checkForUpdates() },
+                    PopUpItem("Send Feedback…") { model.actions.sendFeedback() },
+                    PopUpItem("Refresh", key: "r") { model.actions.refresh() },
+                    .divider,
+                    PopUpItem("Quit Corral", key: "q") { model.actions.quit() },
+                ]
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-        } else {
-            dots
-        }
     }
 
     private var dots: some View {
@@ -606,6 +674,7 @@ struct ToastBar: View {
                     model.toast = nil
                     model.actions.undo(action)
                 }
+                .keyRing(model.stop == .primary, radius: 12)
             }
             IconButton(symbol: "xmark", help: "Dismiss") { model.toast = nil }
         }

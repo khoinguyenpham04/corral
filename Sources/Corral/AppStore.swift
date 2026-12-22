@@ -30,6 +30,15 @@ final class AppStore {
     /// The process table from the last sample, for what's working in idle worktrees.
     private var processes: [ProcessRecord] = []
     private var volumeCheckedAt: Date?
+    /// Corral has looked for worktrees at least once, so finding none means there are none.
+    private var looked = false
+    /// Looks inside the worktrees under review, one after another.
+    private var checking: Task<Void, Never>?
+    /// What each look found, which the move needs.
+    private var checks: [String: WorktreeTrash.Checked] = [:]
+    /// When the panel closed with a review open.
+    private var reviewHiddenAt: Date?
+    private var prunedChoices = false
     /// The last move to the Trash's toast, shown again if the panel closed before it came.
     private var lastTrash: (toast: Toast, at: Date)?
     private(set) lazy var updates = Updates(settings: settings, model: model)
@@ -50,6 +59,8 @@ final class AppStore {
                     show(lastTrash.toast, notifyIfHidden: false, seconds: 12)
                 }
                 publishDisk()
+                refreshSavedCopies()
+                reopenReview()
                 reloadActivity()
                 model.opensAtLogin = LoginItem.isEnabled
                 model.commandLineToolPath = CommandLineTool.installedAt.map { Format.path($0.path) }
@@ -57,6 +68,8 @@ final class AppStore {
                 model.disarm()
                 // It hid under the pointer, which never said it left.
                 model.holdsToast = false
+                model.pointsAtList = false
+                reviewHiddenAt = model.review == nil ? nil : Date()
             }
             restartLoop()
         }
@@ -72,6 +85,7 @@ final class AppStore {
             model.hibernated = PreviewData.hibernated()
             model.activity = PreviewData.activity()
             model.disk = PreviewData.disk()
+            model.savedCopies = PreviewData.savedCopies()
         }
         var actions = PanelActions()
         actions.hibernate = { [weak self] groups in self?.hibernate(groups) }
@@ -80,8 +94,13 @@ final class AppStore {
         actions.open = { link in if let url = URL(string: link) { NSWorkspace.shared.open(url) } }
         actions.wake = { [weak self] records in self?.wake(records) }
         actions.forget = { [weak self] records in self?.forget(records) }
-        actions.trash = { [weak self] items in self?.trashWorktrees(items) }
-        actions.confirmTrash = { [weak self] items in self?.confirmTrash(items) }
+        actions.trash = { [weak self] item in self?.trash(item) }
+        actions.review = { [weak self] items in self?.review(items) }
+        actions.cancelReview = { [weak self] in self?.cancelReview() }
+        actions.cleanUp = { [weak self] in self?.cleanUp() }
+        actions.restore = { [weak self] copy in self?.restore(copy) }
+        actions.revealSaved = { [weak self] copy in self?.revealSaved(copy) }
+        actions.deleteSaved = { [weak self] copy in self?.deleteSaved(copy) }
         actions.reveal = { path in NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
         actions.openTerminal = { [weak self] path in self?.resumer.openTerminal(at: path, preferred: self?.settings.resumeTerminal ?? "auto") }
         actions.copy = { [weak self] text in
@@ -117,7 +136,10 @@ final class AppStore {
         restartLoop()
         guard !demo else { return }
         updates.start()
-        worktrees.onChange = { [weak self] in self?.publishDisk() }
+        worktrees.onChange = { [weak self] in
+            self?.looked = true
+            self?.publishDisk()
+        }
         worktrees.onReturn = { [weak self] returned in self?.announce(returned) }
         worktrees.start()
     }
@@ -205,8 +227,9 @@ final class AppStore {
     /// Idle worktrees and their sizes, and the disk's free space, on screen when the panel is.
     private func publishDisk() {
         guard panelVisible, !demo else { return }
-        let report = worktrees.report(snapshot: latest, processes: processes, hibernated: model.hibernated)
+        let report = worktrees.report(snapshot: latest, processes: processes, hibernated: model.hibernated) ?? (looked ? DiskReport(worktrees: []) : nil)
         if report != model.disk { model.disk = report }
+        pruneChoices()
         if volumeCheckedAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
             volumeCheckedAt = Date()
             let volume = VolumeSpace.home()
@@ -459,7 +482,7 @@ final class AppStore {
         case let .restore(records):
             if demo { model.hibernated += records } else { model.hibernated = store.add(records) }
         case let .putBack(ids):
-            putBack(ids)
+            Task { await putBack(ids) }
         }
     }
 
@@ -472,139 +495,329 @@ final class AppStore {
 
     // MARK: Worktrees
 
-    /// Moves worktrees confirmed in the panel to the Trash. Each is checked again right before
-    /// it moves, so one that changed since it was measured stays. One toast sums it up, with Undo.
-    func trashWorktrees(_ items: [IdleWorktree]) {
-        guard !refuseIfReadOnly("Nothing was moved.") else { return }
+    /// Forgets what was checked or unchecked about worktrees that are gone, once per launch.
+    private func pruneChoices() {
+        guard !prunedChoices, looked, let report = model.disk, !settings.diskChoices.isEmpty else { return }
+        prunedChoices = true
+        let choices = settings.diskChoices
+        let listed = Set(report.worktrees.map(\.id))
+        Task {
+            let kept = await Task.detached(priority: .utility) {
+                DiskChoices.pruned(choices, listed: listed) { FileManager.default.fileExists(atPath: $0) }
+            }.value
+            // Only what was looked at: something may have been checked meanwhile.
+            for path in choices.keys where kept[path] == nil { settings.diskChoices[path] = nil }
+        }
+    }
+
+    private func refreshSavedCopies() {
+        guard !demo else { return }
+        Task {
+            let copies = await worktrees.savedCopies()
+            if copies != model.savedCopies { withAnimation(Motion.layout) { model.savedCopies = copies } }
+        }
+    }
+
+    // MARK: Cleaning up
+
+    /// Opens the review with these worktrees and looks inside each while the person reads.
+    func review(_ items: [IdleWorktree]) {
+        guard !refuseIfReadOnly("Nothing was moved."), model.cleaning == nil else { return }
         let targets = items.filter { $0.canTrash && !model.trashing.contains($0.id) }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else {
+            show(Toast(message: "Nothing here can move right now", detail: items.first?.holds.first { !$0.isSaveable }?.reason), notifyIfHidden: false)
+            return
+        }
+        model.open(CleanUpReview(rows: targets.map { CleanUpReview.Row(item: $0) }))
+        check(targets)
+    }
+
+    private func check(_ targets: [IdleWorktree]) {
+        checking?.cancel()
+        checks = [:]
         if demo {
-            let ids = Set(targets.map(\.id))
-            model.disk?.worktrees.removeAll { ids.contains($0.id) }
-            let trashed = targets.map {
-                TrashedWorktree(
-                    name: $0.worktree.name, repoName: $0.worktree.repoName, path: $0.worktree.path, trashedPath: $0.worktree.path,
-                    adminDir: $0.worktree.adminDir, repoPath: $0.worktree.repoPath, branch: $0.worktree.branch,
-                    freeable: $0.usage?.freeable ?? 0, trashedAt: Date(), saved: $0.saves > 0 ? "refs/corral/saved/demo" : nil
-                )
+            checking = Task {
+                for item in targets {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    guard !Task.isCancelled else { return }
+                    model.finish(item.id, PreviewData.check(item))
+                }
+                announceReview()
             }
-            show(trashToast(WorktreeTrash.Result(trashed: trashed), asked: targets), seconds: 12)
             return
         }
-        let ids = Set(targets.map(\.id))
-        model.trashing.formUnion(ids)
-        let engine = self.engine
+        checking = Task {
+            await worktrees.check(targets) { found in
+                guard !Task.isCancelled else { return }
+                checks[found.id] = found
+                model.finish(found.id, outlook(for: found), item: found.item)
+            }
+            guard !Task.isCancelled else { return }
+            announceReview()
+        }
+    }
+
+    /// Whether a worktree that was looked into can go, as far as anyone knows now: nothing wrong
+    /// with it, and nothing working in it by the last sample, two seconds old at most. The move
+    /// asks all of this once more.
+    private func outlook(for found: WorktreeTrash.Checked) -> CleanUpReview.Check {
+        if let problem = found.problem { return .stays(problem) }
+        let item = found.item
+        let holds = IdleWorktrees.holds(
+            item.worktree, usage: item.usage, git: item.git, processes: IdleWorktrees.foreign(processes), hibernated: model.hibernated, running: Self.running(latest)
+        )
+        if let hold = holds.first(where: { !$0.isSaveable }) { return .stays(hold.reason) }
+        return .ready(found.plan)
+    }
+
+    /// What runs where, by path.
+    private static func running(_ snapshot: Snapshot) -> [String: String] {
+        Dictionary(snapshot.checkouts.map { ($0.path, $0.groups.first?.displayTitle ?? "Something") }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func announceReview() {
+        guard let review = model.review else { return }
+        AccessibilityNotification.Announcement("\(DiskText.summary(review)). \(DiskText.saves(review))").post()
+    }
+
+    func cancelReview() {
+        guard model.cleaning == nil else { return }
+        checking?.cancel()
+        checks = [:]
+        model.closeReview()
+    }
+
+    /// A review left open when the panel closed is still there a moment later, say after a look
+    /// in Finder. Later than that it may be out of date, so it closes.
+    private func reopenReview() {
+        guard let hidden = reviewHiddenAt else { return }
+        reviewHiddenAt = nil
+        guard model.cleaning == nil, model.review != nil else { return }
+        if Date().timeIntervalSince(hidden) > 120 { cancelReview() } else { model.review?.openedAt = Date() }
+    }
+
+    /// Moves what the review has left checked, one worktree at a time, on the same page.
+    func cleanUp() {
+        guard !refuseIfReadOnly("Nothing was moved."), model.cleaning == nil, let review = model.review, review.accepts() else { return }
+        checking?.cancel()
+        let going = review.going
+        let found = checks
+        checks = [:]
+        model.startCleaning()
         Task {
-            var checked: [WorktreeTrash.Checked] = []
-            await worktrees.check(targets) { checked.append($0) }
-            let result = await worktrees.cleanUp(checked, hibernated: store.all()) {
-                // What runs where right now, by the same reckoning as the list's.
-                let snapshot = await engine.snapshot()
-                let running = Dictionary(
-                    snapshot.checkouts.map { ($0.path, $0.groups.first?.displayTitle ?? "Something") }, uniquingKeysWith: { first, _ in first }
-                )
-                return (await engine.processTable(), running)
-            } each: { _ in }
-            model.trashing.subtract(ids)
-            activity.append(result.trashed.map { ActivityEntry(.trashed, $0, source: .panel) })
-            reloadActivity()
-            let toast = trashToast(result, asked: targets)
-            // Missed if the panel closed while it was moving: shown when it opens again.
-            lastTrash = panelVisible || toast.action == nil ? nil : (toast, Date())
-            // Longer than most toasts, so there's time to Undo.
-            show(toast, seconds: 12)
-            withAnimation(Motion.layout) { publishDisk() }
+            await move(going.map { ($0.item, $0.plan ?? SavePlan(), found[$0.id]) })
+            model.finishCleaning()
         }
     }
 
-    /// "Moved 6 worktrees to the Trash", with the changes saved to git on the way or what
-    /// emptying it frees, and Undo. `asked` is what the panel sent, for the changes each held.
-    private func trashToast(_ result: WorktreeTrash.Result, asked: [IdleWorktree]) -> Toast {
-        let trashed = result.trashed
-        let kept = result.kept
-        guard !trashed.isEmpty else {
-            let name = kept.count == 1 ? kept[0].worktree.worktree.name : "\(kept.count) worktrees"
-            return Toast(message: "Left \(name) where \(kept.count == 1 ? "it is" : "they are")", detail: kept.first?.reason)
-        }
-        let what = trashed.count == 1 ? trashed[0].name : kept.isEmpty ? "\(trashed.count) worktrees" : "\(trashed.count) of \(asked.count) worktrees"
-        let freed = Format.bytes(trashed.reduce(0) { $0 + $1.freeable })
-        let saved = Self.savedChanges(trashed, asked: asked)
-        let stays = trashed.count > 1 ? "branches stay" : trashed[0].branch == nil ? "its commits stay" : "its branch stays"
-        // One line of detail: what was saved matters more than what emptying the Trash frees.
-        let detail = !kept.isEmpty
-            ? "Kept \(Format.names(kept.map(\.worktree.worktree.name), limit: 1)): \(kept[0].reason)"
-            : saved > 0
-            ? "Saved \(saved == 1 ? "1 change" : "\(saved) changes") to git · \(stays)"
-            : "Empty the Trash to free \(freed) · \(stays)"
-        return Toast(message: "Moved \(what) to the Trash", detail: detail, action: .putBack(trashed.map(\.id)), actionTitle: "Undo")
-    }
-
-    /// Uncommitted changes saved to git on the way to the Trash: those of each moved worktree
-    /// that has a saved ref, as the panel counted them.
-    static func savedChanges(_ trashed: [TrashedWorktree], asked: [IdleWorktree]) -> Int {
-        let saves = Dictionary(asked.map { ($0.worktree.path, $0.saves) }, uniquingKeysWith: { first, _ in first })
-        return trashed.filter { $0.saved != nil }.reduce(0) { $0 + (saves[$1.path] ?? 0) }
-    }
-
-    /// Asks first, saying what goes, what it frees and what stays, then moves them.
-    func confirmTrash(_ items: [IdleWorktree]) {
-        guard !refuseIfReadOnly("Nothing was moved.") else { return }
-        let targets = items.filter(\.canTrash)
-        guard !targets.isEmpty else { return }
-        let all = model.disk?.worktrees ?? []
-        let ids = Set(targets.map(\.id))
-        let held = all.filter { !ids.contains($0.id) && !$0.canTrash }.count
-        let freed = Format.bytes(targets.reduce(0) { $0 + ($1.usage?.freeable ?? 0) })
-        let saves = targets.reduce(0) { $0 + $1.saves }
-        let unsaved = saves == 0
-            ? "Nothing in \(targets.count == 1 ? "it" : "them") is uncommitted"
-            : (saves == 1
-                ? targets.count == 1 ? "Its uncommitted change is" : "1 uncommitted change is"
-                : targets.count == 1 ? "Its \(saves) uncommitted changes are" : "Their \(saves) uncommitted changes are")
-            + " saved to git first (git stash apply brings them back)"
-        var lines = [
-            "Frees \(freed) once you empty the Trash. \(unsaved), and no commit or branch is deleted. Files git ignores, like .env, go along, as they would from Finder.",
-            "Corral checks each one again right before moving it. Undo, or Put Back in Finder, brings \(targets.count == 1 ? "it" : "them") back where \(targets.count == 1 ? "it was" : "they were").",
-        ]
-        if held > 0 { lines.append("\(held == 1 ? "1 other stays" : "\(held) others stay") where \(held == 1 ? "it is" : "they are"): \(held == 1 ? "it holds" : "they hold") work or \(held == 1 ? "is" : "are") in use.") }
-        let title = targets.count == 1 ? "Move \(targets[0].worktree.name) to the Trash?" : "Move \(targets.count) idle worktrees to the Trash?"
-        guard confirm(title, detail: lines.joined(separator: "\n\n"), button: "Move to Trash") else { return }
-        trashWorktrees(targets)
-    }
-
-    /// Undo for a move to the Trash: puts the worktrees back where they were, as they were.
-    func putBack(_ ids: [UUID]) {
-        guard !ids.isEmpty else { return }
-        if demo {
-            model.disk = PreviewData.disk()
-            show(Toast(message: "Put back"))
-            return
-        }
-        lastTrash = nil
+    /// A row's Trash button, clicked twice: a look inside first, like any other. If there's
+    /// anything uncommitted in it, anything that wouldn't be saved, or a reason it can't go, the
+    /// review opens with what was found instead of moving it.
+    func trash(_ item: IdleWorktree) {
+        guard !refuseIfReadOnly("Nothing was moved."), model.cleaning == nil, item.canTrash, !model.trashing.contains(item.id) else { return }
+        withAnimation(Motion.swap) { _ = model.trashing.insert(item.id) }
         Task {
-            let result = await worktrees.putBack(Set(ids))
-            let back = result.restored + result.offBranch.map(\.worktree) + result.unlinked
-            activity.append(back.map { ActivityEntry(.restored, $0, source: .panel) })
-            reloadActivity()
-            let names = Format.names(back.map(\.name), limit: 1)
-            if let failure = result.failed.first {
-                show(Toast(message: "Couldn't put back \(Format.names(result.failed.map(\.worktree.name), limit: 1))", detail: failure.reason))
-            } else if let unlinked = result.unlinked.first {
-                show(Toast(message: "Put back \(names)", detail: "Git no longer lists \(unlinked.name) as a worktree. Its files are all there."))
-            } else if let off = result.offBranch.first {
-                show(Toast(message: "Put back \(names)", detail: Self.offBranch(off.worktree, off.reason)))
-            } else if !back.isEmpty {
-                show(Toast(message: back.count == 1 ? "Put back \(back[0].name)" : "Put back \(back.count) worktrees"))
+            var outcome = CleanUpReview.Check.stays("Corral couldn't check it.")
+            var check: WorktreeTrash.Checked?
+            if demo {
+                outcome = PreviewData.check(item)
             } else {
-                show(Toast(message: "Nothing to put back", detail: "It's back already, or no longer in the Trash."))
+                await worktrees.check([item]) { found in
+                    check = found
+                    outcome = outlook(for: found)
+                }
             }
+            if case let .ready(plan) = outcome, plan.changes == 0, plan.leftOut.isEmpty {
+                await move([(item, plan, check)])
+            } else {
+                model.trashing.remove(item.id)
+                // Another review may have opened meanwhile, and it isn't this one's to replace.
+                if model.review == nil {
+                    checks = check.map { [item.id: $0] } ?? [:]
+                    model.open(CleanUpReview(rows: [CleanUpReview.Row(item: check?.item ?? item, check: outcome)]))
+                }
+            }
+        }
+    }
+
+    /// Moves worktrees to the Trash one at a time, each after a fresh look at what's running, and
+    /// writes each one down as it happens. One toast sums it up, with Undo.
+    private func move(_ items: [(item: IdleWorktree, plan: SavePlan, check: WorktreeTrash.Checked?)]) async {
+        let ids = Set(items.map(\.item.id))
+        model.trashing.formUnion(ids)
+        var moved: [(worktree: TrashedWorktree, label: String, plan: SavePlan)] = []
+        var kept: [(label: String, reason: String)] = []
+        for (item, plan, check) in items {
+            // The first one always goes: Stop finishes what's started.
+            if model.stopsCleaning { break }
+            model.startMoving(item.id)
+            let label = item.worktree.label
+            var reason: String?
+            switch await moveOne(item, check) {
+            case let .trashed(worktree):
+                moved.append((worktree, label, plan))
+            case let .kept(stayed):
+                kept.append((label, stayed.reason))
+                reason = stayed.reason
+            }
+            model.finishMoving(item.id, kept: reason)
+            model.trashing.remove(item.id)
+            reloadActivity()
             withAnimation(Motion.layout) { publishDisk() }
         }
+        model.trashing.subtract(ids)
+        refreshSavedCopies()
+
+        let (message, detail) = DiskText.result(moved: moved.map { ($0.label, $0.plan, $0.worktree.branch) }, kept: kept, asked: items.count)
+        let toast = Toast(
+            message: message, detail: detail, action: moved.isEmpty ? nil : .putBack(moved.map(\.worktree.id)), actionTitle: moved.isEmpty ? nil : "Undo"
+        )
+        // Missed if the panel closed while it was moving: shown when it opens again.
+        lastTrash = panelVisible || toast.action == nil ? nil : (toast, Date())
+        // Longer than most toasts, so there's time to Undo.
+        show(toast, seconds: 12)
+    }
+
+    private func moveOne(_ item: IdleWorktree, _ check: WorktreeTrash.Checked?) async -> WorktreeTrash.Outcome {
+        if demo { return await moveInDemo(item) }
+        guard let check else { return .kept(.init(worktree: item, reason: "Corral hasn't looked inside it.")) }
+        let engine = self.engine
+        var outcome = WorktreeTrash.Outcome.kept(.init(worktree: item, reason: "Corral couldn't move it."))
+        _ = await worktrees.cleanUp([check], hibernated: store.all()) {
+            // What runs where right now, by the same reckoning as the list's.
+            let snapshot = await engine.snapshot()
+            return (await engine.processTable(), Self.running(snapshot))
+        } each: { [activity] result in
+            outcome = result
+            // At once, so a crash later in the clean-up can't lose it.
+            if case let .trashed(worktree) = result {
+                var entry = ActivityEntry(.trashed, worktree, source: .panel)
+                entry.title = item.worktree.label
+                activity.append([entry])
+            }
+        }
+        return outcome
+    }
+
+    private func moveInDemo(_ item: IdleWorktree) async -> WorktreeTrash.Outcome {
+        try? await Task.sleep(for: .milliseconds(900))
+        let worktree = item.worktree
+        let trashed = TrashedWorktree(
+            name: worktree.name, repoName: worktree.repoName, path: worktree.path, trashedPath: worktree.path, adminDir: worktree.adminDir,
+            repoPath: worktree.repoPath, branch: worktree.branch, freeable: item.usage?.freeable ?? 0, trashedAt: Date()
+        )
+        var plan = SavePlan()
+        if case let .ready(found) = PreviewData.check(item) { plan = found }
+        withAnimation(Motion.layout) {
+            model.disk?.worktrees.removeAll { $0.id == item.id }
+            model.savedCopies.insert(SavedCopy(
+                id: trashed.id, name: worktree.name, title: worktree.title, repoName: worktree.repoName, repoPath: worktree.repoPath,
+                path: worktree.path, branch: worktree.branch, commit: "", plan: plan, isInTrash: true
+            ), at: 0)
+        }
+        return .trashed(trashed)
+    }
+
+    // MARK: Bringing back
+
+    /// Puts a cleaned-up worktree back out of the Trash while it's there, and makes it again from
+    /// its copy after that.
+    func restore(_ copy: SavedCopy) {
+        guard !refuseIfReadOnly("Nothing was brought back."), !model.restoring.contains(copy.id) else { return }
+        Task {
+            if copy.isInTrash, await putBack([copy.id], quietIfGone: true) { return }
+            withAnimation(Motion.swap) { _ = model.restoring.insert(copy.id) }
+            let result = demo ? .onBranch : await worktrees.restore(copy)
+            model.restoring.remove(copy.id)
+            switch result {
+            case let .failed(reason):
+                show(Toast(message: "Couldn't restore \(copy.label)", detail: reason))
+            case .onBranch, .offBranch:
+                logBack(copy.label, repo: copy.repoName)
+                var detail = "Everything Corral saved is back in \(Format.path(copy.path))"
+                if case let .offBranch(reason) = result { detail = Self.offBranch(copy.branch, reason) }
+                show(Toast(message: "Restored \(copy.label)", detail: detail))
+            }
+            if demo { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
+            refreshSavedCopies()
+            withAnimation(Motion.layout) { publishDisk() }
+        }
+    }
+
+    private func logBack(_ label: String, repo: String) {
+        guard !demo else { return }
+        activity.append([ActivityEntry(action: .restored, source: .panel, title: label, checkout: repo, memory: 0)])
+        reloadActivity()
+    }
+
+    func revealSaved(_ copy: SavedCopy) {
+        // Through the model, whose version closes the panel too.
+        model.actions.reveal(copy.folder)
+    }
+
+    func deleteSaved(_ copy: SavedCopy) {
+        guard !refuseIfReadOnly("Nothing was deleted."), !copy.isInTrash else { return }
+        Task {
+            let deleted = demo ? true : await worktrees.deleteSaved(copy)
+            if deleted { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
+            show(deleted
+                ? Toast(message: "Deleted the saved copy of \(copy.label)")
+                : Toast(message: "Couldn't delete the saved copy of \(copy.label)", detail: "It's still in \(Format.path(copy.folder))"))
+            refreshSavedCopies()
+        }
+    }
+
+    /// Undo for a clean-up: puts the worktrees back where they were, as they were. False when
+    /// none of them was in the Trash any more, which `quietIfGone` leaves to the caller to say.
+    @discardableResult
+    func putBack(_ ids: [UUID], quietIfGone: Bool = false) async -> Bool {
+        guard !ids.isEmpty else { return false }
+        lastTrash = nil
+        let wanted = Set(ids)
+        // The Trash knows folders; the saved copies know what the sessions in them were called.
+        let labels = Dictionary(model.savedCopies.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        func label(_ worktree: TrashedWorktree) -> String { labels[worktree.id] ?? worktree.name }
+        if demo {
+            withAnimation(Motion.layout) {
+                model.savedCopies.removeAll { wanted.contains($0.id) }
+                model.disk = PreviewData.disk()
+            }
+            show(Toast(message: "Put back \(ids.count == 1 ? labels[ids[0]] ?? "it" : "\(ids.count) worktrees")"))
+            return true
+        }
+        withAnimation(Motion.swap) { model.restoring.formUnion(wanted) }
+        let result = await worktrees.putBack(wanted)
+        model.restoring.subtract(wanted)
+        defer {
+            refreshSavedCopies()
+            withAnimation(Motion.layout) { publishDisk() }
+        }
+        let back = result.restored + result.offBranch.map(\.worktree) + result.unlinked
+        for worktree in back { logBack(label(worktree), repo: worktree.repoName) }
+        let names = back.count == 1 ? label(back[0]) : "\(back.count) worktrees"
+        if let failure = result.failed.first {
+            let failed = result.failed.count
+            show(Toast(
+                message: back.isEmpty ? "Couldn't put back \(failed == 1 ? label(failure.worktree) : "\(failed) worktrees")" : "Put back \(back.count), couldn't put back \(failed)",
+                detail: "\(label(failure.worktree)): \(failure.reason)"
+            ))
+        } else if let unlinked = result.unlinked.first {
+            show(Toast(message: "Put back \(names)", detail: "Git no longer lists \(label(unlinked)) as a worktree. Its files are all there."))
+        } else if let off = result.offBranch.first {
+            show(Toast(message: "Put back \(names)", detail: Self.offBranch(off.worktree.branch, off.reason)))
+        } else if !back.isEmpty {
+            show(Toast(message: "Put back \(names)"))
+        } else if quietIfGone {
+            return false
+        } else {
+            show(Toast(message: "Nothing to put back", detail: "It's back already, or no longer in the Trash. Look under Recently cleaned up."))
+        }
+        return true
     }
 
     /// Why a worktree that's back is detached, and what to do about it.
-    private static func offBranch(_ worktree: TrashedWorktree, _ reason: WorktreeTrash.OffBranch.Reason) -> String {
-        let branch = worktree.branch ?? "its branch"
+    private static func offBranch(_ branch: String?, _ reason: WorktreeTrash.OffBranch.Reason) -> String {
+        let branch = branch ?? "its branch"
         return switch reason {
         case .moved: "\(branch) moved on while it was away, so it's detached: git switch \(branch) to catch up"
         case .taken: "\(branch) is checked out in another worktree now, so it's detached"
@@ -621,7 +834,7 @@ final class AppStore {
             case .unlinked:
                 show(Toast(message: "\(item.worktree.name) is back from the Trash", detail: "Git no longer lists it as a worktree. Its files are all there."))
             case let .offBranch(reason):
-                show(Toast(message: "\(item.worktree.name) is back from the Trash", detail: Self.offBranch(item.worktree, reason)))
+                show(Toast(message: "\(item.worktree.name) is back from the Trash", detail: Self.offBranch(item.worktree.branch, reason)))
             }
             return
         }
@@ -648,6 +861,7 @@ final class AppStore {
             return
         }
         model.toast = toast
+        AccessibilityNotification.Announcement([toast.message, toast.detail].compactMap { $0 }.joined(separator: ". ")).post()
         toastDismissal?.cancel()
         toastDismissal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
@@ -672,6 +886,10 @@ final class AppStore {
             detail += sleeping == 1
                 ? "\n\nThe hibernated session stays in its agent's history, so you can still resume it there."
                 : "\n\nThe \(sleeping) hibernated sessions stay in their agents' history, so you can still resume them there."
+        }
+        let saved = SavedCopies.shared.folder
+        if (try? FileManager.default.contentsOfDirectory(atPath: saved.path))?.contains(where: { !$0.hasPrefix(".") }) == true {
+            detail += "\n\nThe files Corral saved from worktrees it cleaned up stay in \(Format.path(saved.path)). Delete that folder yourself once you don't need them."
         }
         guard confirm("Uninstall Corral?", detail: detail, button: "Uninstall") else { return }
         var leftovers = Uninstaller.removeData()
