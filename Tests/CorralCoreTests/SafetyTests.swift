@@ -42,18 +42,22 @@ struct ActivityLogTests {
         let url = URL(fileURLWithPath: sandbox.root + "/Corral/activity.jsonl")
         let log = ActivityLog(url: url)
         var saved = entry("iframe-block", .trashed)
-        saved.saved = ActivityEntry.Saved(changes: 1, ref: "refs/corral/saved/iframe-block-20261221-120000")
+        saved.saved = ActivityEntry.Saved(changes: 3, ignored: 12, copy: "20261221-120000-iframe-block-0a1b2c3d")
         log.append([saved])
         let handle = try FileHandle(forWritingTo: url)
         handle.seekToEndOfFile()
         let id = UUID().uuidString
-        handle.write(Data("{\"action\":\"trashed\",\"checkout\":\"meadow\",\"date\":1800000060,\"id\":\"\(id)\",\"memory\":1,\"processes\":[],\"saved\":\"odd\",\"source\":\"panel\",\"title\":\"old\"}\n".utf8))
+        // From when changes were saved to a git ref.
+        for (title, value) in [("old", "\"odd\""), ("older", "{\"changes\":1,\"ref\":\"refs/corral/saved/x\"}")] {
+            handle.write(Data("{\"action\":\"trashed\",\"checkout\":\"meadow\",\"date\":1800000060,\"id\":\"\(id)\",\"memory\":1,\"processes\":[],\"saved\":\(value),\"source\":\"panel\",\"title\":\"\(title)\"}\n".utf8))
+        }
         try handle.close()
         log.append([entry("astro dev :4461", at: 120)])
         let recent = log.recent()
-        #expect(recent.map(\.title) == ["astro dev :4461", "old", "iframe-block"])
-        #expect(recent[0].saved == nil && recent[1].saved == nil)
-        #expect(recent[2].savedSummary == "saved 1 change to refs/corral/saved/iframe-block-20261221-120000")
+        #expect(recent.map(\.title) == ["astro dev :4461", "older", "old", "iframe-block"])
+        #expect(recent.dropLast().allSatisfy { $0.saved == nil })
+        #expect(recent[3].savedSummary == "saved 3 changed files and 12 others")
+        #expect(recent[3].saved?.copy == "20261221-120000-iframe-block-0a1b2c3d")
     }
 
     @Test func survivesAHalfWrittenLine() throws {

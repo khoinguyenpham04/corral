@@ -49,18 +49,23 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
     public var trashedAt: Date
     /// Its entry's HEAD is off the branch, so the branch can be checked out elsewhere.
     public var parked: Bool?
-    /// Gone, but git couldn't say whether its entry holds unsaved work: asked again from then.
+    /// Git couldn't say whether its entry holds unsaved work, or a last look at it in the Trash
+    /// didn't work: tried again from then.
     public var retryAt: Date?
     /// The folder its SavedCopy is in, under Corral's Saved folder.
     public var saved: String?
-    /// How many uncommitted changes git counted when they were saved.
+    /// How many changed files, and files git ignores, that copy has.
     public var savedChanges: Int?
+    public var savedIgnored: Int?
+    /// On its way: nothing has looked yet for files written after its copy was made. Still set
+    /// when Corral stopped part way, and then the next settle looks.
+    public var unfinished: Bool?
 
     public init(
         id: UUID = UUID(), name: String, repoName: String, path: String, trashedPath: String, adminDir: String,
         originalAdmin: String? = nil, gitFile: String? = nil, repoPath: String, branch: String?, commit: String? = nil,
         identity: FolderIdentity? = nil, freeable: UInt64, trashedAt: Date, parked: Bool? = nil, saved: String? = nil,
-        savedChanges: Int? = nil
+        savedChanges: Int? = nil, savedIgnored: Int? = nil, unfinished: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -79,31 +84,50 @@ public struct TrashedWorktree: Codable, Sendable, Hashable, Identifiable {
         self.parked = parked
         self.saved = saved
         self.savedChanges = savedChanges
+        self.savedIgnored = savedIgnored
+        self.unfinished = unfinished
     }
 }
 
 /// Moves worktrees to the Trash, and back.
 ///
+/// First it saves a copy of what git wouldn't give back: changed and new files, what's staged,
+/// and the ignored files no tool makes again (see `SavedCopies`). The copy lives in Corral's own
+/// folder, so it outlasts the Trash, and nothing is written into the repository for it.
+///
 /// Git keeps an entry for each worktree (.git/worktrees/<id>) with its HEAD, its log, its
 /// index and any refs of its own, and the worktree's `.git` file names it. Right before a
-/// worktree moves, Corral saves its uncommitted changes to git, under refs/corral/saved, and
-/// locks its entry, so neither `git worktree prune` nor `git gc` removes it, and renames it to
-/// a name git never gives a worktree, pointing the folder's `.git` at the new name. The old
-/// name is free for git to reuse, and no copy of the folder, wherever it ends up, can ever
-/// attach to another worktree's entry. Once the folder is in the Trash, the entry's HEAD moves
+/// worktree moves, Corral locks its entry, so neither `git worktree prune` nor `git gc` removes
+/// it, and renames it to a name git never gives a worktree, pointing the folder's `.git` at the
+/// new name. The old name is free for git to reuse, and no copy of the folder, wherever it ends
+/// up, can ever attach to another worktree's entry. Once the folder is in the Trash, Corral looks
+/// through it once more, for anything written while it was on its way, and the entry's HEAD moves
 /// off the branch so the branch can be checked out elsewhere.
 ///
-/// Put back, by Undo or Finder, the entry is unlocked and back on its branch if it can be.
-/// Dragged out of the Trash somewhere else, it's a worktree there. Only when the folder is gone
-/// for good, the Trash emptied, does the entry go too, and not even then if it has commits no
-/// branch has.
+/// Put back, by Undo or Finder, the entry is unlocked and back on its branch if it can be, and
+/// the copy goes, since everything in it is back. Dragged out of the Trash somewhere else, it's a
+/// worktree there. Only when the folder is gone for good, the Trash emptied, does the entry go
+/// too, and not even then if it has commits no branch has or staged changes the copy hasn't. The
+/// copy stays, and `SavedCopies.restore` makes the worktree again from it.
+///
+/// Each step leaves something the next `settle` can finish or undo, so a crash anywhere loses
+/// nothing: the move is written down before anything changes, and written off last.
 public enum WorktreeTrash {
-    /// Moves, put-backs and settles one at a time; recursive, since a move ends with a settle.
+    /// Moves, put-backs, settles and restores one at a time; recursive, since a move ends with a settle.
     private static let serial = NSRecursiveLock()
+    /// How many times over this process holds `serial`.
+    nonisolated(unsafe) private static var depth = 0
 
     static let lockReason = "In the Trash, moved there by Corral. Put it back and Corral unlocks it; empty the Trash and Corral removes this entry."
     static let keptReason = "Kept by Corral: it holds work found nowhere else, commits no branch has or changes staged in it. Save that work, then remove this entry with git worktree remove --force --force."
-    static let saveFailedReason = "Corral couldn't save its changes to git, so it stayed."
+    static let unreadableReason = "Corral couldn't work out everything in it that needs a copy, so it stayed."
+    static let saveFailedReason = "Corral couldn't save a copy of what's in it, so it stayed."
+    static let writtenReason = "Something changed in it while it was moving and Corral couldn't save that, so it's back where it was."
+
+    /// Whether an entry's lock is one of Corral's.
+    static func isCorrals(_ reason: String) -> Bool {
+        reason == keptReason || reason.hasPrefix("In the Trash, moved there by Corral")
+    }
 
     static func releasedReason(_ branch: String?) -> String {
         let back = branch.map { "git worktree unlock on it and git switch \($0) in it" } ?? "git worktree unlock on it"
@@ -133,15 +157,24 @@ public enum WorktreeTrash {
 
     /// What a careful look at a worktree found, for the review before a clean-up.
     public struct Checked: Sendable, Identifiable {
+        /// As it is now: what git says and what holds it are up to date.
         public var item: IdleWorktree
         /// What cleaning it up will keep a copy of.
-        public var plan = SavePlan()
-        var git: GitState?
-        var nested: [String]?
+        public var plan: SavePlan
         /// Why it would stay where it is, or nil when it can go.
         public var problem: String?
+        /// Other checkouts inside it, once every folder in it has been looked through.
+        var nested: [String]?
+        /// The folder this is about, whatever is at its path later.
+        var identity: FolderIdentity?
 
         public var id: String { item.id }
+
+        public init(item: IdleWorktree, plan: SavePlan = SavePlan(), problem: String? = nil) {
+            self.item = item
+            self.plan = plan
+            self.problem = problem
+        }
     }
 
     /// What became of one worktree.
@@ -154,7 +187,90 @@ public enum WorktreeTrash {
     /// git says now, what would be saved, and every folder in it for other checkouts. Changes
     /// nothing, so it runs while the person reads the review.
     public static func check(_ item: IdleWorktree) -> Checked {
-        check([item]).first ?? Checked(item: item, problem: "Corral couldn't check it.")
+        check(item, dotGit: ".git", entries: .git)
+    }
+
+    static func check(_ item: IdleWorktree, dotGit: String, entries: Entries) -> Checked {
+        let look = look(at: item, dotGit: dotGit, entries: entries)
+        var checked = Checked(item: look.item, plan: look.contents?.plan ?? SavePlan(), problem: look.problem)
+        checked.nested = look.nested
+        checked.identity = look.identity
+        return checked
+    }
+
+    /// Everything there is to know about a worktree right before it moves.
+    private struct Look {
+        var item: IdleWorktree
+        var identity: FolderIdentity?
+        var nested: [String]?
+        var commit: String?
+        var contents: WorktreeContents?
+        var problem: String?
+    }
+
+    /// `known` is what an earlier look found, to be sure it's still the same folder; with
+    /// `isUnchanged`, its search for other checkouts still counts.
+    private static func look(
+        at item: IdleWorktree, known: Checked? = nil, isUnchanged: Bool = false, processes: [ProcessRecord] = [], running: [String: String] = [:],
+        hibernated: [HibernationRecord] = [], dotGit: String, entries: Entries
+    ) -> Look {
+        var look = Look(item: item)
+        var worktree = item.worktree
+        let admin = worktree.adminDir
+        // Still the worktree it was: its .git file and its entry name each other.
+        look.identity = FolderIdentity(worktree.path)
+        guard let identity = look.identity, pointsAt(admin, worktree.path),
+              WorktreeCatalog.adminDir(ofGitFile: worktree.path + "/" + dotGit).map({ WorktreeCatalog.same($0, admin) }) == true
+        else {
+            look.problem = "It's no longer a worktree of \(worktree.repoName) there."
+            return look
+        }
+        if let before = known?.identity, before != identity {
+            look.problem = "Another worktree is there now, so Corral has to look at it again first."
+            return look
+        }
+        look.nested = isUnchanged ? known?.nested : nil
+        if look.nested == nil {
+            look.nested = DiskScanner.measure(worktree.path, dotGit: dotGit, gitDirs: worktree.gitDirs, sizes: false)?.nested
+        }
+        guard let nested = look.nested else {
+            look.problem = "Corral couldn't look in every folder inside it, so it can't tell what else would go with it."
+            return look
+        }
+        // The commit before the files: whatever is committed after this shows when it's looked at again.
+        look.commit = entries.head(admin)
+        let state = entries.state(admin)
+        let git = entries.work(worktree)
+        look.contents = entries.contents(worktree)
+
+        worktree.locked = access(admin + "/locked", F_OK) == 0
+        worktree.hasSubmodules = WorktreeCatalog.isDirectory(admin + "/modules")
+        worktree.operation = WorktreeCatalog.operation(inAdmin: admin)
+        switch state {
+        case let .branch(name): (worktree.branch, worktree.detached) = (name, false)
+        case .detached: (worktree.branch, worktree.detached) = (nil, true)
+        case .unknown: break
+        }
+        var usage = item.usage ?? DiskUsage()
+        usage.nested = nested
+        usage.keepsIDs = DiskUsage.keepsIDs(worktree.path)
+        if item.usage != nil { look.item.usage = usage }
+        // Every folder in it could be read just now, whatever it was when it was measured.
+        usage.incomplete = nil
+        look.item.worktree = worktree
+        look.item.git = git
+        look.item.holds = IdleWorktrees.holds(worktree, usage: usage, git: git, processes: processes, hibernated: hibernated, running: running)
+        // Uncommitted changes get a copy; anything else keeps it.
+        if let hold = look.item.holds.first(where: { !$0.isSaveable }) {
+            look.problem = hold.reason
+        } else if look.contents == nil {
+            look.problem = unreadableReason
+        } else if look.commit == nil {
+            look.problem = "Corral couldn't tell which commit it's on, so it can't promise to bring it back."
+        } else if state == .unknown {
+            look.problem = "Git couldn't say which branch it's on, so it stayed."
+        }
+        return look
     }
 
     /// Cleans up one worktree: asks git again, saves a copy of what's in it, moves it to the
@@ -165,155 +281,190 @@ public enum WorktreeTrash {
         _ checked: Checked, processes: [ProcessRecord], running: [String: String], hibernated: [HibernationRecord], changed: Bool,
         store: WorktreeStore, copies: SavedCopies = .shared
     ) -> Outcome {
-        let result = move([checked], processes: processes, running: running, hibernated: hibernated, store: store)
-        if let trashed = result.trashed.first { return .trashed(trashed) }
-        return .kept(result.kept.first ?? Kept(worktree: checked.item, reason: "Corral couldn't check it."))
+        clean(
+            checked, processes: processes, running: running, hibernated: hibernated, changed: changed, store: store, copies: copies,
+            dotGit: ".git", entries: .git, readsTrash: canReadTrash(of: checked.item.worktree.path),
+            trash: { url in Swift.Result { try finderTrash(url) } }, after: { _ in }
+        )
     }
 
-    /// The first half of a move, and the slow one: asks git about each worktree again and
-    /// walks it for other checkouts, several at once.
-    public static func check(_ items: [IdleWorktree]) -> [Checked] {
-        check(items, dotGit: ".git") { WorktreeGit.state(of: $0) }
+    /// The steps of a clean-up, each named for what's just been done. A crash after any of them
+    /// leaves something `settle` puts right.
+    enum Step: CaseIterable, Sendable {
+        /// The copy is made, under its `.partial` name. Nothing else has changed.
+        case copied
+        /// The move is written down.
+        case recorded
+        /// The copy has its final name.
+        case named
+        /// The entry is locked, then the folder points at the entry's new name, then it has it.
+        case locked, pointed, renamed
+        /// The folder is in the Trash, then where in the Trash is written down.
+        case trashed, found
+        /// What was written meanwhile is in the copy too.
+        case looked
     }
 
-    static func check(_ items: [IdleWorktree], dotGit: String, git: @Sendable (LinkedWorktree) -> GitState) -> [Checked] {
-        nonisolated(unsafe) let results = UnsafeMutableBufferPointer<Checked?>.allocate(capacity: items.count)
-        results.initialize(repeating: nil)
-        defer {
-            results.deinitialize()
-            results.deallocate()
-        }
-        DispatchQueue.concurrentPerform(iterations: items.count) { index in
-            let item = items[index]
+    /// `readsTrash` says whether Corral can look inside the Trash. `after` is called after each
+    /// step; tests throw from it to stop right there, as a crash would.
+    static func clean(
+        _ checked: Checked, processes: [ProcessRecord] = [], running: [String: String] = [:], hibernated: [HibernationRecord] = [], changed: Bool = true,
+        store: WorktreeStore, copies: SavedCopies, dotGit: String, entries: Entries, readsTrash: Bool = true,
+        trash: (URL) -> Swift.Result<URL, any Error>, after: (Step) throws -> Void
+    ) rethrows -> Outcome {
+        try locked(store) {
+            let look = look(
+                at: checked.item, known: checked, isUnchanged: !changed, processes: IdleWorktrees.foreign(processes), running: running,
+                hibernated: hibernated, dotGit: dotGit, entries: entries
+            )
+            let item = look.item
             let worktree = item.worktree
-            // Still the worktree it was: its .git file points at the same entry.
-            guard WorktreeCatalog.adminDir(ofGitFile: worktree.path + "/" + dotGit).map({ WorktreeCatalog.same($0, worktree.adminDir) }) == true else {
-                results[index] = Checked(item: item, problem: "It's no longer a worktree of \(worktree.repoName) there.")
-                return
-            }
-            guard let nested = DiskScanner.measure(worktree.path, dotGit: dotGit, gitDirs: worktree.gitDirs, sizes: false)?.nested else {
-                results[index] = Checked(item: item, problem: "Corral couldn't look in every folder inside it, so it can't tell what else would go with it.")
-                return
-            }
-            results[index] = Checked(item: item, git: git(worktree), nested: nested)
-        }
-        return results.compactMap { $0 }
-    }
-
-    /// The second half, right after a fresh look at what's running: moves the worktrees
-    /// nothing holds but uncommitted changes, one at a time, saving those changes to git and
-    /// writing each down as it goes. `running` maps a worktree something runs in, by the
-    /// snapshot's reckoning, to what it is.
-    public static func move(
-        _ checked: [Checked], processes: [ProcessRecord], running: [String: String], hibernated: [HibernationRecord], store: WorktreeStore
-    ) -> Result {
-        move(checked, processes: processes, running: running, hibernated: hibernated, store: store, dotGit: ".git", entries: .git, trash: finderTrash)
-    }
-
-    static func move(
-        _ checked: [Checked], processes: [ProcessRecord], running: [String: String], hibernated: [HibernationRecord],
-        store: WorktreeStore, dotGit: String, entries: Entries, trash: (URL) throws -> URL
-    ) -> Result {
-        serial.lock()
-        defer { serial.unlock() }
-        let processes = IdleWorktrees.foreign(processes)
-        var result = Result()
-        for check in checked {
-            let item = check.item
-            func keep(_ reason: String) { result.kept.append(Kept(worktree: item, reason: reason)) }
-            guard check.problem == nil, let git = check.git, let nested = check.nested else {
-                keep(check.problem ?? "Corral couldn't check it.")
-                continue
-            }
-            var worktree = item.worktree
-            worktree.locked = access(worktree.adminDir + "/locked", F_OK) == 0
-            worktree.hasSubmodules = WorktreeCatalog.isDirectory(worktree.adminDir + "/modules")
-            worktree.operation = WorktreeCatalog.operation(inAdmin: worktree.adminDir)
-            var usage = item.usage ?? DiskUsage()
-            usage.nested = nested
-            usage.keepsIDs = DiskUsage.keepsIDs(worktree.path)
-            let holds = IdleWorktrees.holds(worktree, usage: usage, git: git, processes: processes, hibernated: hibernated, running: running)
-            // Uncommitted changes are saved below; anything else keeps it.
-            if let hold = holds.first(where: { !$0.isSaveable }) {
-                keep(hold.reason)
-                continue
-            }
             let admin = worktree.adminDir
             let gitFile = worktree.path + "/" + dotGit
-            guard let identity = FolderIdentity(worktree.path), let commit = entries.head(admin),
-                  let contents = try? String(contentsOfFile: gitFile, encoding: .utf8)
-            else {
-                keep("Corral couldn't tell which folder and commit it is, so it can't promise to find it again.")
-                continue
+            func keep(_ reason: String) -> Outcome { .kept(Kept(worktree: item, reason: reason)) }
+            guard look.problem == nil, let contents = look.contents, let commit = look.commit, let identity = look.identity,
+                  let pointer = try? String(contentsOfFile: gitFile, encoding: .utf8)
+            else { return keep(look.problem ?? "Corral couldn't check it.") }
+
+            // The copy first, before anything else changes, so nothing in it is lost whatever
+            // happens next.
+            let id = UUID()
+            guard let copy = copies.save(worktree, id: id, branch: worktree.branch, commit: commit, contents: contents) else {
+                return keep(saveFailedReason)
             }
-            let branch: String?
-            switch entries.state(admin) {
-            case let .branch(name): branch = name
-            case .detached: branch = nil
-            case .unknown:
-                keep("Git couldn't say which branch it's on, so it stayed.")
-                continue
-            }
-            // Its uncommitted changes go into git first, before anything else changes, so nothing
-            // in it is lost whatever happens next.
-            var saved: Saved?
-            if let changes = git.changes, changes > 0 {
-                guard let done = entries.save(worktree, commit, branch) else {
-                    keep(saveFailedReason)
-                    continue
-                }
-                saved = done
-            }
-            // A move that didn't happen leaves no saved copy behind: the changes are still in the folder.
-            func dropSaved() {
-                if let saved { entries.dropSaved(worktree.repoPath, saved) }
-            }
-            let parkedAdmin = admin + ".corral-" + String(UInt32.random(in: .min ... .max), radix: 16)
-            let original = URL(fileURLWithPath: worktree.path)
+            try after(.copied)
+
+            let parked = admin + ".corral-" + String(UInt32.random(in: .min ... .max), radix: 16)
             var record = TrashedWorktree(
-                name: worktree.name, repoName: worktree.repoName, path: worktree.path, trashedPath: "", adminDir: parkedAdmin,
-                originalAdmin: admin, gitFile: contents, repoPath: worktree.repoPath, branch: branch, commit: commit,
-                identity: identity, freeable: item.usage?.freeable ?? 0, trashedAt: Date(), saved: saved?.ref,
-                savedChanges: saved == nil ? nil : git.changes
+                id: id, name: worktree.name, repoName: worktree.repoName, path: worktree.path, trashedPath: "", adminDir: parked,
+                originalAdmin: admin, gitFile: pointer, repoPath: worktree.repoPath, branch: worktree.branch, commit: commit,
+                identity: identity, freeable: item.usage?.freeable ?? 0, trashedAt: Date(), saved: copy.folder,
+                savedChanges: copy.plan.changes, savedIgnored: copy.plan.ignored, unfinished: true
             )
-            // Written down before anything changes, so a crash part way leaves something to finish from.
+            // Written down before the worktree changes, so a crash part way leaves something to finish from.
             guard store.addTrashed(record) else {
-                dropSaved()
-                keep("Corral couldn't write down the move, so it didn't start it.")
-                continue
+                copies.discard(copy.folder)
+                return keep("Corral couldn't write down the move, so it didn't start it.")
             }
-            // Back as it was. If the old name was taken meanwhile, it keeps the new one rather than
-            // pointing at someone else's entry.
+            try after(.recorded)
+
+            // Back as it was, the copy gone, and written off last. If the old name was taken
+            // meanwhile, the entry keeps the new one rather than pointing at someone else's.
             func undo() {
-                if !FileManager.default.fileExists(atPath: parkedAdmin) || exclusiveRename(parkedAdmin, admin) {
-                    _ = try? Data(contents.utf8).write(to: URL(fileURLWithPath: gitFile))
+                if !WorktreeCatalog.isDirectory(parked) || exclusiveRename(parked, admin) {
+                    _ = try? Data(pointer.utf8).write(to: URL(fileURLWithPath: gitFile))
                     unlock(admin)
                 } else {
-                    unlock(parkedAdmin)
+                    unlock(parked)
                 }
-                store.removeTrashed([record.id])
-                dropSaved()
+                copies.discard(copy.folder)
+                store.removeTrashed([id])
             }
+            guard copies.finish(copy.folder) else {
+                undo()
+                return keep(saveFailedReason)
+            }
+            try after(.named)
+
             // Locked, then the .git file points at the new name, then the entry takes it: a crash
             // between leaves a pointer to a name nobody has, never to another worktree's entry.
-            guard lock(admin, lockReason), point(gitFile, at: parkedAdmin), exclusiveRename(admin, parkedAdmin) else {
-                undo()
-                keep("Corral couldn't set aside its git entry, so it stayed.")
-                continue
+            func setAside() throws -> Bool {
+                guard lock(admin, lockReason) else { return false }
+                try after(.locked)
+                guard point(gitFile, at: parked) else { return false }
+                try after(.pointed)
+                guard exclusiveRename(admin, parked) else { return false }
+                try after(.renamed)
+                return true
             }
-            let destination: URL
-            do { destination = try trash(original) } catch {
+            guard try setAside() else {
                 undo()
-                keep("macOS couldn't move it: \(error.localizedDescription)")
-                continue
+                return keep("Corral couldn't set aside its git entry, so it stayed.")
             }
+
+            // Without Full Disk Access macOS keeps Corral from looking in the Trash. Then the
+            // last look is now, and only the move itself comes after it.
+            if !readsTrash {
+                guard case let .saved(copy) = lookAgain(record, at: worktree.path, copies: copies, entries: entries) else {
+                    undo()
+                    return keep(writtenReason)
+                }
+                (record.savedChanges, record.savedIgnored) = (copy.plan.changes, copy.plan.ignored)
+            }
+            switch trash(URL(fileURLWithPath: worktree.path)) {
+            case let .success(url): record.trashedPath = url.path
+            case let .failure(error):
+                // It may have moved all the same.
+                guard case let .trash(path) = place(of: record, dotGit: dotGit) else {
+                    undo()
+                    return keep("macOS couldn't move it: \(error.localizedDescription)")
+                }
+                record.trashedPath = path
+            }
+            try after(.trashed)
             // If this can't be saved, the folder is still found by its identity.
-            record.trashedPath = destination.path
             store.updateTrashed([record])
-            result.trashed.append(record)
+            try after(.found)
+
+            switch lookAgain(record, at: record.trashedPath, copies: copies, entries: entries) {
+            case let .saved(copy):
+                (record.savedChanges, record.savedIgnored) = (copy.plan.changes, copy.plan.ignored)
+                record.unfinished = nil
+            case .closed where !readsTrash:
+                record.unfinished = nil
+            case .closed, .failed:
+                // Back where it was, with everything in it. If even that fails, it's all in the
+                // Trash, and the next settle looks again.
+                if exclusiveRename(record.trashedPath, worktree.path) {
+                    undo()
+                    return keep(writtenReason)
+                }
+            }
+            store.updateTrashed([record])
+            try after(.looked)
+            settle(store: store, entries: entries, dotGit: dotGit)
+            return .trashed(store.trashed.first { $0.id == id } ?? record)
         }
-        settle(store: store, entries: entries, dotGit: dotGit)
-        return result
+    }
+
+    private enum LookedAgain {
+        /// The copy has everything now.
+        case saved(SavedCopy)
+        /// macOS won't let Corral look inside the Trash.
+        case closed
+        case failed
+    }
+
+    /// Looks through a worktree that has been saved once more, and saves what has changed.
+    /// Anything committed in it since counts as failed: the copy is of another commit then.
+    private static func lookAgain(_ record: TrashedWorktree, at path: String, copies: SavedCopies, entries: Entries) -> LookedAgain {
+        let folder = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { return errno == EPERM || errno == EACCES ? .closed : .failed }
+        close(folder)
+        let worktree = LinkedWorktree(
+            path: path, adminDir: record.adminDir, repoPath: record.repoPath, repoName: record.repoName, name: record.name, branch: record.branch,
+            detached: record.branch == nil
+        )
+        guard let name = record.saved, let contents = entries.contents(worktree) else { return .failed }
+        // Off its branch is fine at the same commit: that's how it waits in the Trash.
+        let isSameHead = switch entries.state(record.adminDir) {
+        case let .branch(branch): branch == record.branch
+        case .detached: true
+        case .unknown: false
+        }
+        guard isSameHead, entries.head(record.adminDir) == record.commit, let copy = copies.update(name, with: contents, from: worktree) else { return .failed }
+        return .saved(copy)
+    }
+
+    /// Whether macOS lets Corral look inside the Trash this path would go to. Only the home
+    /// disk's Trash is off limits, and only without Full Disk Access.
+    private static func canReadTrash(of path: String) -> Bool {
+        let home = NSHomeDirectory()
+        guard FolderIdentity.volume(of: path) == FolderIdentity.volume(of: home) else { return true }
+        let folder = open(home + "/.Trash", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { return errno != EPERM && errno != EACCES }
+        close(folder)
+        return true
     }
 
     public struct PutBack: Sendable {
@@ -337,55 +488,67 @@ public enum WorktreeTrash {
     }
 
     /// Puts worktrees back where they were, and back on their branches when that's possible.
+    /// Each one's saved copy goes once everything in it is back.
     public static func putBack(_ ids: Set<UUID>, store: WorktreeStore) -> PutBack {
         putBack(ids, store: store, entries: .git)
     }
 
     static func putBack(_ ids: Set<UUID>, store: WorktreeStore, entries: Entries, dotGit: String = ".git") -> PutBack {
-        serial.lock()
-        defer { serial.unlock() }
-        var result = PutBack()
-        var done = Set<UUID>()
-        let fm = FileManager.default
-        for item in store.trashed where ids.contains(item.id) {
-            func fail(_ reason: String) { result.failed.append(Failure(worktree: item, reason: reason)) }
-            switch place(of: item, dotGit: dotGit) {
-            case .back:
-                break
-            case let .trash(path):
-                guard !fm.fileExists(atPath: item.path) else {
-                    fail("Something else is at \(Format.path(item.path)) now, so it's still in the Trash.")
+        locked(store) {
+            var result = PutBack()
+            for item in store.trashed where ids.contains(item.id) {
+                if let reason = moveBack(item, dotGit: dotGit) {
+                    result.failed.append(Failure(worktree: item, reason: reason))
                     continue
                 }
-                guard (try? fm.moveItem(atPath: path, toPath: item.path)) != nil else {
-                    fail("macOS couldn't move it back. It's still in the Trash.")
-                    continue
+                let outcome = unpark(item, entries, dotGit: dotGit)
+                switch outcome {
+                case .onBranch: result.restored.append(item)
+                case let .offBranch(reason): result.offBranch.append(OffBranch(worktree: item, reason: reason))
+                case .unlinked: result.unlinked.append(item)
                 }
-            case .restored:
-                fail("It's been moved out of the Trash already.")
-                continue
-            case .unknown:
-                fail("Corral can't find it right now. If it's on another disk, connect that disk.")
-                continue
-            case .gone:
-                fail("It's no longer in the Trash.")
-                continue
+                letGoOfCopy(item, at: item.path, outcome, store)
+                store.removeTrashed([item.id])
             }
-            done.insert(item.id)
-            switch unpark(item, entries, dotGit: dotGit) {
-            case .onBranch: result.restored.append(item)
-            case let .offBranch(reason): result.offBranch.append(OffBranch(worktree: item, reason: reason))
-            case .unlinked: result.unlinked.append(item)
-            }
+            return result
         }
-        store.removeTrashed(done)
-        return result
+    }
+
+    /// Moves a worktree out of the Trash to where it was, making the folder it was in again if
+    /// that's gone. Returns why it couldn't, with everything left as it was.
+    private static func moveBack(_ item: TrashedWorktree, dotGit: String) -> String? {
+        switch place(of: item, dotGit: dotGit) {
+        case .back: return nil
+        case .restored: return "It's been moved out of the Trash already."
+        case .unknown: return "Corral can't find it right now. If it's on another disk, connect that disk."
+        case .gone: return "It's no longer in the Trash."
+        case let .trash(path):
+            guard Found.at(item.path) == .missing else {
+                return "Something else is at \(Format.path(item.path)) now, so it's still in the Trash."
+            }
+            guard let folders = FileCopy.makeFolders(to: Paths.parent(item.path)) else {
+                return "Corral couldn't make the folder it was in, \(Format.path(Paths.parent(item.path))). It's still in the Trash."
+            }
+            guard (try? FileManager.default.moveItem(atPath: path, toPath: item.path)) != nil else {
+                FileCopy.removeEmpty(folders)
+                return "macOS couldn't move it back. It's still in the Trash."
+            }
+            return nil
+        }
+    }
+
+    /// Deletes the copy of a worktree that's back whole and has its entry again. When git no
+    /// longer has an entry for it, or couldn't say, the copy stays, to be safe.
+    private static func letGoOfCopy(_ item: TrashedWorktree, at path: String, _ outcome: Unparked, _ store: WorktreeStore) {
+        guard let name = item.saved, outcome != .unlinked, outcome != .offBranch(.unknown) else { return }
+        SavedCopies(beside: store).letGo(name, backAt: path, isOriginal: FolderIdentity(path) == item.identity)
     }
 
     /// Brings each trashed worktree's entry in line with where its folder is now: parked
     /// while it's in the Trash, unparked once it's back (or adopted wherever it was dragged
-    /// to), and removed once it's gone for good. Cheap when nothing changed, so it's run often.
-    /// Returns the worktrees that came back.
+    /// to), and removed once it's gone for good. Finishes a clean-up that was cut short, and
+    /// deletes copies one left half made. Cheap when nothing changed, so it's run often. Returns
+    /// the worktrees that came back.
     @discardableResult
     public static func settle(store: WorktreeStore) -> [Returned] {
         settle(store: store, entries: .git)
@@ -399,45 +562,63 @@ public enum WorktreeTrash {
 
     @discardableResult
     static func settle(store: WorktreeStore, entries: Entries, dotGit: String = ".git", now: Date = Date()) -> [Returned] {
+        let copies = SavedCopies(beside: store)
         var back: [Returned] = []
         var gone: [TrashedWorktree] = []
-        locked {
-            var done = Set<UUID>()
+        locked(store) {
             var changed: [TrashedWorktree] = []
-            for item in store.trashed {
+            let trashed = store.trashed
+            for item in trashed {
+                let isDue = item.retryAt.map { $0 <= now } ?? true
                 switch place(of: item, dotGit: dotGit) {
                 case .back:
-                    back.append(Returned(worktree: item, outcome: unpark(item, entries, dotGit: dotGit)))
-                    done.insert(item.id)
+                    let outcome = unpark(item, entries, dotGit: dotGit)
+                    letGoOfCopy(item, at: item.path, outcome, store)
+                    store.removeTrashed([item.id])
+                    back.append(Returned(worktree: item, outcome: outcome))
                 case let .trash(path):
                     var copy = item
                     copy.trashedPath = path
-                    if item.parked != true, park(item, entries) { copy.parked = true }
+                    if item.unfinished == true, isDue {
+                        // Its clean-up was cut short before the last look.
+                        switch lookAgain(copy, at: path, copies: copies, entries: entries) {
+                        case let .saved(saved):
+                            (copy.savedChanges, copy.savedIgnored) = (saved.plan.changes, saved.plan.ignored)
+                            (copy.unfinished, copy.retryAt) = (nil, nil)
+                        case .closed: (copy.unfinished, copy.retryAt) = (nil, nil)
+                        case .failed: copy.retryAt = now.addingTimeInterval(15 * 60)
+                        }
+                    }
+                    if item.parked != true, park(copy, entries) { copy.parked = true }
                     if copy != item { changed.append(copy) }
                 case let .restored(path):
-                    back.append(adopt(item, at: path, entries, dotGit: dotGit))
-                    done.insert(item.id)
+                    let returned = adopt(item, at: path, entries, dotGit: dotGit)
+                    letGoOfCopy(item, at: path, returned.outcome, store)
+                    store.removeTrashed([item.id])
+                    back.append(returned)
                 case .unknown:
                     continue
                 case .gone:
-                    if item.retryAt.map({ $0 <= now }) ?? true { gone.append(item) }
+                    if isDue { gone.append(item) }
                 }
             }
             store.updateTrashed(changed)
-            store.removeTrashed(done)
+            copies.sweep(trashed: trashed, now: now)
         }
         guard !gone.isEmpty else { return back }
         // Asking git about unsaved work can take a while on a big repository, so it's done
         // without holding up Undo or a move, and the answer is acted on only if it's still gone.
-        // Changes a copy of the folder staged through the entry count as work too. Each answer
-        // stands only if the entry's index and log didn't change while git was asked.
+        // Changes a copy of the folder staged through the entry count as work too, unless the
+        // saved copy has the very same ones. Each answer stands only if the entry's index and log
+        // didn't change while git was asked.
         let answers = gone.map { item in
             let before = touched(item.adminDir)
-            // Changes staged when it moved are in the copy saved to git then, so they don't count.
-            let staged = item.saved == nil ? entries.staged(item.adminDir) : false
+            let staged = entries.staged(item.adminDir).map { staged in
+                !staged.isEmpty && !(item.saved.map { copies.holds(staged, in: $0) } ?? false)
+            }
             return (item, entries.unsaved(item.adminDir, item.repoPath), staged, before)
         }
-        locked {
+        locked(store) {
             var done = Set<UUID>()
             var changed: [TrashedWorktree] = []
             for (item, unsaved, staged, before) in answers where place(of: item, dotGit: dotGit) == .gone && touched(item.adminDir) == before {
@@ -463,27 +644,37 @@ public enum WorktreeTrash {
         }.joined(separator: ":")
     }
 
-    private static func locked<T>(_ body: () -> T) -> T {
+    /// Runs one thing at a time, across the app and the command line too: both can put a worktree
+    /// back or settle, and the other might be half way through moving it.
+    static func locked<T>(_ store: WorktreeStore, _ body: () throws -> T) rethrows -> T {
         serial.lock()
-        defer { serial.unlock() }
-        return body()
+        depth += 1
+        defer {
+            depth -= 1
+            serial.unlock()
+        }
+        guard depth == 1 else { return try body() }
+        let folder = store.url.deletingLastPathComponent().path
+        _ = FileCopy.makeFolders(to: folder)
+        let file = open(folder + "/.trash.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        if file >= 0 { flock(file, LOCK_EX) }
+        defer { if file >= 0 { close(file) } }
+        return try body()
     }
 
     /// Lets go of every trashed worktree, for Uninstall: back ones are unparked, dragged-out
-    /// ones adopted, and the entries of ones still in the Trash stay locked, saying Corral is gone.
+    /// ones adopted, and the entries of ones still in the Trash stay locked, saying Corral is
+    /// gone. The copies of those stay.
     public static func release(store: WorktreeStore) {
-        serial.lock()
-        defer { serial.unlock() }
-        for item in store.trashed {
-            switch place(of: item) {
-            case .back: _ = unpark(item, .git, dotGit: ".git")
-            case let .restored(path): _ = adopt(item, at: path, .git, dotGit: ".git")
-            default:
+        locked(store) {
+            settle(store: store)
+            for item in store.trashed where WorktreeCatalog.read(item.adminDir + "/locked") == lockReason {
                 // Kept by git, so whatever comes back still has its entry, and saying who to ask now.
-                if WorktreeCatalog.read(item.adminDir + "/locked") == lockReason { _ = lock(item.adminDir, releasedReason(item.branch), replacing: true) }
+                _ = lock(item.adminDir, releasedReason(item.branch), replacing: true)
             }
+            store.removeTrashed(Set(store.trashed.map(\.id)))
+            SavedCopies(beside: store).sweep(trashed: [], olderThan: 0)
         }
-        store.removeTrashed(Set(store.trashed.map(\.id)))
     }
 
     /// Dragged out of the Trash somewhere else on its disk: a worktree there now. (Dragged to
@@ -684,8 +875,7 @@ public enum WorktreeTrash {
         case unknown
     }
 
-    /// What Corral asks of git about a worktree's entry, and how it saves a worktree's changes.
-    /// Tests swap in their own.
+    /// What Corral asks of git about a worktree and its entry. Tests swap in their own.
     struct Entries: Sendable {
         /// The commit HEAD is on.
         var head: @Sendable (_ admin: String) -> String?
@@ -700,25 +890,24 @@ public enum WorktreeTrash {
         var checkedOut: @Sendable (_ repoPath: String, _ branch: String) -> Bool?
         /// Commits only this entry keeps; nil when git can't say.
         var unsaved: @Sendable (_ admin: String, _ repoPath: String) -> Int?
-        /// Whether the entry's index holds changes staged on top of its HEAD; nil when git can't say.
-        var staged: @Sendable (_ admin: String) -> Bool? = { _ in false }
-        /// Saves a worktree's uncommitted changes on top of `head`; nil when they couldn't be saved.
-        var save: @Sendable (_ worktree: LinkedWorktree, _ head: String, _ branch: String?) -> Saved? = { worktree, head, branch in
-            WorktreeTrash.save(worktree, head: head, branch: branch)
-        }
-        /// Deletes a saved copy again, only while its ref still points at it.
-        var dropSaved: @Sendable (_ repoPath: String, _ saved: Saved) -> Void = { repoPath, saved in
-            WorktreeTrash.drop(saved, repoPath: repoPath)
-        }
+        /// What the entry's index has staged on top of its HEAD; nil when git can't say.
+        var staged: @Sendable (_ admin: String) -> [SavedIndex.Entry]?
+        /// What git says about the worktree's work, for what holds it.
+        var work: @Sendable (_ worktree: LinkedWorktree) -> GitState
+        /// Everything in the worktree that needs a copy; nil when that can't be told in full.
+        var contents: @Sendable (_ worktree: LinkedWorktree) -> WorktreeContents?
 
         static let git = Entries(
             head: { admin in run(["--git-dir=" + admin, "rev-parse", "--verify", "HEAD"]) },
             state: { admin in
                 guard let git = Subprocess.git, let (status, output) = Subprocess.runStatus(
-                    git, quiet + ["--git-dir=" + admin, "symbolic-ref", "-q", "--short", "HEAD"], timeout: 30
+                    git, quiet + ["--git-dir=" + admin, "symbolic-ref", "-q", "HEAD"], timeout: 30
                 ) else { return .unknown }
                 switch status {
-                case 0: return .branch(output.trimmingCharacters(in: .whitespacesAndNewlines))
+                case 0:
+                    // The whole ref: `--short` makes it "heads/x" when there's a tag x too.
+                    let ref = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return ref.hasPrefix("refs/heads/") ? .branch(String(ref.dropFirst("refs/heads/".count))) : .unknown
                 case 1: return .detached
                 default: return .unknown
                 }
@@ -737,12 +926,9 @@ public enum WorktreeTrash {
                 guard let git = Subprocess.git else { return nil }
                 return WorktreeGit.unsavedCommits(at: ["--git-dir=" + admin], repoPath: repoPath, git: git)
             },
-            staged: { admin in
-                guard let git = Subprocess.git,
-                      let (status, _) = Subprocess.runStatus(git, quiet + ["--git-dir=" + admin, "diff-index", "--cached", "--quiet", "HEAD"], timeout: 30)
-                else { return nil }
-                return status == 0 ? false : status == 1 ? true : nil
-            }
+            staged: { admin in SavedIndex.staged(at: ["--git-dir=" + admin]) },
+            work: { WorktreeGit.state(of: $0) },
+            contents: { WorktreeContents.read($0) }
         )
 
         /// With core.fsmonitor on, anything that reads an index starts a file-watching daemon,
@@ -753,100 +939,6 @@ public enum WorktreeTrash {
             guard let git = Subprocess.git else { return nil }
             return Subprocess.run(git, quiet + arguments, timeout: 30)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-    }
-
-    /// A worktree's uncommitted changes, saved to git right before it moved.
-    struct Saved: Equatable, Sendable {
-        /// `refs/corral/saved/<folder>-<yyyyMMdd-HHmmss>`.
-        var ref: String
-        /// The commit the ref points at.
-        var commit: String
-    }
-
-    /// Saves everything uncommitted in a worktree to a commit shaped like a stash, so
-    /// `git stash apply <ref>` brings it all back: its first parent is `head`, its second a
-    /// commit of what was staged, and its tree is every file on disk that isn't ignored,
-    /// untracked ones, symlinks and edits git status hides included. The ref is new, under
-    /// refs/corral/saved, and nothing else is written: not the worktree, not its index, which
-    /// git reads only through a copy. Nil if any step fails, or if it's a sparse checkout, whose
-    /// files outside the cone aren't on disk to save.
-    static func save(_ worktree: LinkedWorktree, head: String, branch: String?, now: Date = Date()) -> Saved? {
-        guard let git = Subprocess.git else { return nil }
-        let fm = FileManager.default
-        let scratch = (NSTemporaryDirectory() as NSString).appendingPathComponent("corral-save-" + UUID().uuidString)
-        guard (try? fm.createDirectory(atPath: scratch, withIntermediateDirectories: false)) != nil else { return nil }
-        defer { try? fm.removeItem(atPath: scratch) }
-        // With core.fsmonitor on, reading an index starts a file-watching daemon; a split index
-        // would leave its shared half in the repository.
-        func status(_ arguments: [String], _ environment: [String: String] = [:], timeout: TimeInterval = 30) -> (Int32, String)? {
-            Subprocess.runStatus(
-                git, ["-C", worktree.path, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"] + arguments,
-                environment: environment, timeout: timeout
-            ).map { ($0.status, $0.output.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        }
-        func run(_ arguments: [String], _ environment: [String: String] = [:], timeout: TimeInterval = 30) -> String? {
-            guard let (code, output) = status(arguments, environment, timeout: timeout), code == 0 else { return nil }
-            return output
-        }
-        // Exits 1 when it isn't set.
-        switch status(["config", "--bool", "core.sparseCheckout"]) {
-        case (0, "false")?, (1, _)?: break
-        default: return nil
-        }
-        // Everything on disk: HEAD's files read into an index of its own, then every file
-        // added, which hashes each one afresh, so edits behind assume-unchanged count.
-        let everything = ["GIT_INDEX_FILE": scratch + "/everything"]
-        guard run(["read-tree", head], everything) != nil, run(["add", "-A"], everything, timeout: 300) != nil,
-              let tree = run(["write-tree"], everything)
-        else { return nil }
-        // What was staged, from a copy of its index. An index in the middle of a merge has no
-        // tree to write. No index at all is an empty one, as git sees it.
-        let index = scratch + "/index"
-        if access(worktree.adminDir + "/index", F_OK) == 0 {
-            guard (try? fm.copyItem(atPath: worktree.adminDir + "/index", toPath: index)) != nil else { return nil }
-        }
-        guard let stagedTree = run(["write-tree"], ["GIT_INDEX_FILE": index]) else { return nil }
-        // Saving never fails for want of a name and email.
-        let identity = run(["var", "GIT_COMMITTER_IDENT"]) != nil && run(["var", "GIT_AUTHOR_IDENT"]) != nil ? [:] : [
-            "GIT_AUTHOR_NAME": "Corral", "GIT_AUTHOR_EMAIL": "corral@localhost", "GIT_COMMITTER_NAME": "Corral", "GIT_COMMITTER_EMAIL": "corral@localhost",
-        ]
-        let on = branch ?? "(no branch)"
-        guard let staged = run(["commit-tree", "--no-gpg-sign", stagedTree, "-p", head, "-m", "index on \(on)"], identity),
-              let commit = run([
-                  "commit-tree", "--no-gpg-sign", tree, "-p", head, "-p", staged,
-                  "-m", "Saved by Corral before moving \(worktree.name) to the Trash", "-m", "Path: \(worktree.path)\nBranch: \(on)",
-              ], identity)
-        else { return nil }
-        let base = savedRefName(Paths.name(worktree.path), now: now)
-        // Only ever a new ref: another worktree of the same name saved in the same second gets the next number.
-        for candidate in [base, base + "-2", base + "-3"] {
-            guard run(["check-ref-format", candidate]) != nil else { continue }
-            if run(["update-ref", "-m", "corral: saved \(worktree.name)", candidate, commit, ""]) != nil {
-                return Saved(ref: candidate, commit: commit)
-            }
-        }
-        return nil
-    }
-
-    /// `refs/corral/saved/<folder>-<yyyyMMdd-HHmmss>`, in local time, with anything a ref name
-    /// can't hold in the folder's name made a dash.
-    static func savedRefName(_ folder: String, now: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        var name = String(folder.unicodeScalars.map { scalar in
-            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar)) ? Character(scalar) : "-"
-        })
-        while name.contains("..") { name = name.replacingOccurrences(of: "..", with: ".") }
-        while name.hasPrefix(".") { name.removeFirst() }
-        if name.isEmpty { name = "worktree" }
-        return "refs/corral/saved/\(name)-\(formatter.string(from: now))"
-    }
-
-    /// Deletes a saved copy's ref, if it still points at that copy.
-    static func drop(_ saved: Saved, repoPath: String) {
-        guard let git = Subprocess.git else { return }
-        _ = Subprocess.run(git, ["-C", repoPath, "update-ref", "-d", saved.ref, saved.commit], timeout: 30)
     }
 
     /// The Finder's Move to Trash, which Put Back in Finder understands.
