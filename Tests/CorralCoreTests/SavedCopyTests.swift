@@ -47,7 +47,7 @@ private final class Meadow {
 
     func write(_ file: String, _ text: String) throws { try write(file, text, in: path) }
     func write(_ file: String, _ text: String, in folder: String) throws {
-        try FileManager.default.createDirectory(atPath: Paths.parent(folder + "/" + file), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: ((folder + "/" + file) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try text.write(toFile: folder + "/" + file, atomically: false, encoding: .utf8)
     }
     func read(_ file: String) -> String? { try? String(contentsOfFile: path + "/" + file, encoding: .utf8) }
@@ -294,7 +294,7 @@ struct SavedCopyTests {
         try meadow.write("fleeting.txt", "only in the index\n")
         try meadow.inside("add", "fleeting.txt")
         try meadow.remove("fleeting.txt")
-        for name in ["with space.txt", "two\nlines.txt", "\"quoted\" \\ back.txt", "café/naïve 日本語 🌾.txt", "-dash", ":(glob)*"] {
+        for name in ["with space.txt", "two\nlines.txt", "\"quoted\" \\ back.txt", "café/naïve 日本語 🌾.txt", "-dash", ":(glob)*", "\u{301}accent/\u{301}first.txt"] {
             try meadow.write("names/" + name, name)
             try meadow.write("staged names/" + name, name)
         }
@@ -750,6 +750,18 @@ struct SavedCopyTests {
         try meadow.git("-C", meadow.main, "config", "filter.broken.required", "true")
         try meadow.sandbox.file("meadow/.git/info/attributes", "* filter=broken\n")
         try fails("Git couldn't check it out again.")
+        // Someone makes a worktree there at that very moment: theirs stays.
+        let gitPath = try #require(Subprocess.git)
+        var racing = WorktreeTrash.Entries.git
+        let (main, there) = (meadow.main, meadow.path)
+        racing.checkedOut = { _, _ in
+            _ = Subprocess.run(gitPath, ["-C", main, "-c", "filter.broken.required=false", "worktree", "add", "-q", there, "-b", "theirs"], timeout: 30)
+            return false
+        }
+        #expect(SavedRestore(copies: meadow.copies, store: meadow.store, entries: racing).restore(copy) == .failed("Git couldn't check it out again. Its files are still in the copy."))
+        #expect(try meadow.inside("symbolic-ref", "HEAD") == "refs/heads/theirs\n" && meadow.read("README.md") == "read me\n")
+        try meadow.git("-C", meadow.main, "worktree", "remove", "--force", meadow.path)
+        try FileManager.default.removeItem(atPath: meadow.root + "/wt")
         try FileManager.default.removeItem(atPath: meadow.main + "/.git/info/attributes")
         // The repository has moved.
         try FileManager.default.moveItem(atPath: meadow.main, toPath: meadow.root + "/moved")
@@ -778,6 +790,7 @@ struct SavedCopyTests {
         try meadow.emptyTrash()
         #expect(WorktreeCatalog.read(trashed.adminDir + "/locked") == WorktreeTrash.keptReason)
         #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
+        #expect(try !meadow.exists(meadow.worktree().adminDir + "/locked"))
         #expect(meadow.read("notes.txt") == "notes")
         #expect(WorktreeCatalog.read(trashed.adminDir + "/locked") == WorktreeTrash.keptReason)
         #expect(try meadow.git("-C", elsewhere, "rev-parse", "HEAD") == made)

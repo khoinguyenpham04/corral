@@ -404,7 +404,7 @@ public struct SavedCopies: Sendable {
 
     /// Whether a path stays inside the folder it's relative to.
     static func isInside(_ path: String) -> Bool {
-        !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/", omittingEmptySubsequences: false).contains { ["", ".", ".."].contains($0) }
+        !path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).contains { ["", ".", ".."].contains(String($0) ?? "") }
     }
 
     // MARK: Letting go

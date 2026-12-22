@@ -69,9 +69,7 @@ struct WorktreeContents: Equatable, Sendable {
 
         /// What's at a path in the worktree. Behind a symlink isn't in the worktree.
         private mutating func find(_ path: String) -> Found {
-            var folder = ""
-            for part in path.split(separator: "/").dropLast() {
-                folder += folder.isEmpty ? String(part) : "/" + part
+            for folder in FileCopy.folders(above: path) {
                 let found = folders[folder] ?? Found.at(root + "/" + folder)
                 folders[folder] = found
                 if found != .folder { return found == .unreadable ? .unreadable : .missing }
@@ -143,11 +141,9 @@ struct WorktreeContents: Equatable, Sendable {
         mutating func addIgnored(_ listed: String) -> Bool {
             let isFolder = listed.hasSuffix("/")
             let path = isFolder ? String(listed.dropLast()) : listed
-            var folder = ""
-            for part in isFolder ? path.split(separator: "/") : path.split(separator: "/").dropLast() {
-                folder += folder.isEmpty ? String(part) : "/" + part
-                // People keep files of their own in a build folder git tracks files in.
-                if SavePlan.rebuiltFolders.contains(String(part)), !tracksFiles(in: folder) { return true }
+            // People keep files of their own in a build folder git tracks files in.
+            for folder in FileCopy.folders(above: listed) where SavePlan.rebuiltFolders.contains(Paths.name(folder)) && !tracksFiles(in: folder) {
+                return true
             }
             return isFolder ? walk(path) : addIgnoredItem(path)
         }

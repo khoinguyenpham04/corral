@@ -95,12 +95,16 @@ enum FileCopy {
         return true
     }
 
+    /// "a" and "a/b" for "a/b/c.txt". By bytes, since Swift takes a slash for part of the letter
+    /// after it when a name starts with an accent.
+    static func folders(above path: String) -> [String] {
+        path.utf8.indices.filter { path.utf8[$0] == UInt8(ascii: "/") }.map { String(path[..<$0]) }
+    }
+
     /// Makes the folders a file needs under `root`, each with the mode it has under `original`.
     /// Only ever inside real folders: false when a symlink or a file is in the way.
     static func makeFolders(for path: String, under root: String, like original: String) -> Bool {
-        var folder = ""
-        for part in path.split(separator: "/").dropLast() {
-            folder += "/" + part
+        for folder in folders(above: path).map({ "/" + $0 }) {
             switch Found.at(root + folder) {
             case .folder: continue
             case .missing: break

@@ -39,10 +39,17 @@ struct SavedRestore {
 
     private func failed(_ reason: String) -> SavedCopies.Restored { .failed(reason + " Its files are still in the copy.") }
 
+    /// What an entry is locked with while its worktree is being made, to tell it from one
+    /// someone else makes there at the same moment.
+    private static let making = "Corral is making this worktree again from its copy, "
+
     private func make(_ manifest: SavedCopies.Manifest, from kept: String) -> SavedCopies.Restored {
         let copy = manifest.copy
         guard Found.at(copy.path) == .missing else {
-            return failed("Something else is at \(Format.path(copy.path)) now.")
+            let half = WorktreeCatalog.adminDir(ofGitFile: copy.path + "/.git").flatMap { WorktreeCatalog.read($0 + "/locked") }?.hasPrefix(Self.making)
+            return failed(half == true
+                ? "Corral stopped part way through making it again. Look through \(Format.path(copy.path)), remove it with git worktree remove --force --force, then try again."
+                : "Something else is at \(Format.path(copy.path)) now.")
         }
         guard let common = WorktreeCatalog.commonDir(forRepo: copy.repoPath), let git = Subprocess.git else {
             return failed("Its repository isn't at \(Format.path(copy.repoPath)) any more.")
@@ -56,14 +63,10 @@ struct SavedRestore {
         guard let folders = FileCopy.makeFolders(to: Paths.parent(copy.path)) else {
             return failed("Corral couldn't make the folder it was in, \(Format.path(Paths.parent(copy.path))).")
         }
-        let before = Set(names(in: common))
-        // Only what this made: an entry that wasn't there before and points here, and the folder
-        // that names it.
+        let mark = Self.making + UUID().uuidString
+        // Only what this made: the entry with its mark, and the folder that names it.
         func undo() {
-            for name in names(in: common) where !before.contains(name) {
-                let admin = common + "/worktrees/" + name
-                guard let pointer = WorktreeCatalog.read(admin + "/gitdir"), WorktreeCatalog.same(Paths.parent(pointer), copy.path) || WorktreeTrash.pointsAt(admin, copy.path)
-                else { continue }
+            for admin in names(in: common).map({ common + "/worktrees/" + $0 }) where WorktreeCatalog.read(admin + "/locked") == mark {
                 if WorktreeCatalog.adminDir(ofGitFile: copy.path + "/.git").map({ WorktreeCatalog.same($0, admin) }) == true {
                     try? FileManager.default.removeItem(atPath: copy.path)
                 }
@@ -73,12 +76,12 @@ struct SavedRestore {
             FileCopy.removeEmpty(folders)
         }
         var outcome = SavedCopies.Restored.onBranch
-        if let branch, add(copy, on: branch, git) {
+        if let branch, add(copy, on: branch, mark, git) {
             outcome = .onBranch
         } else {
             // Git can still refuse a branch that looked free, one being rebased in another worktree say.
             if branch != nil { undo() }
-            guard FileCopy.makeFolders(to: Paths.parent(copy.path)) != nil, add(copy, on: nil, git) else {
+            guard FileCopy.makeFolders(to: Paths.parent(copy.path)) != nil, add(copy, on: nil, mark, git) else {
                 undo()
                 return failed("Git couldn't check it out again.")
             }
@@ -96,6 +99,7 @@ struct SavedRestore {
             undo()
             return failed("Git couldn't stage what was staged in it.")
         }
+        unlink(admin + "/locked")
         return outcome
     }
 
@@ -111,11 +115,11 @@ struct SavedRestore {
         ["-C", place, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"]
     }
 
-    private func add(_ copy: SavedCopy, on branch: String?, _ git: String) -> Bool {
+    private func add(_ copy: SavedCopy, on branch: String?, _ mark: String, _ git: String) -> Bool {
         let target = branch.map { [copy.path, $0] } ?? ["--detach", copy.path, copy.commit]
         // A partial clone fetches the files it doesn't have, as it would for anyone checking them out.
         guard Subprocess.run(
-            git, arguments(copy.repoPath) + ["worktree", "add"] + target, environment: ["GIT_NO_LAZY_FETCH": "0"], timeout: timeout
+            git, arguments(copy.repoPath) + ["worktree", "add", "--lock", "--reason", mark] + target, environment: ["GIT_NO_LAZY_FETCH": "0"], timeout: timeout
         ) != nil, let admin = WorktreeCatalog.adminDir(ofGitFile: copy.path + "/.git") else { return false }
         return entries.state(admin) == (branch.map { .branch($0) } ?? .detached)
     }
@@ -171,9 +175,7 @@ struct SavedRestore {
         for path in copy.plan.deleted {
             guard clear(root + "/" + path) else { return "Corral couldn't delete \(path) in it again." }
             // The folders it leaves empty go too, as git would have it.
-            var folder = path[...]
-            while let slash = folder.lastIndex(of: "/") {
-                folder = folder[..<slash]
+            for folder in FileCopy.folders(above: path).reversed() {
                 guard rmdir(root + "/" + folder) == 0 else { break }
             }
         }
