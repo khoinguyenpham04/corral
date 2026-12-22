@@ -191,7 +191,7 @@ public final class WorktreeMonitor: @unchecked Sendable {
         let repositories = store.remember(seen.union(WorktreeCatalog.repositoriesInAgentFolders(home: home, dotGit: dotGit)))
         var worktrees = WorktreeCatalog.worktrees(in: repositories, dotGit: dotGit)
         store.keepMeasurements(for: Set(worktrees.map(\.path)))
-        for index in worktrees.indices { worktrees[index].title = titles.title(for: worktrees[index].path) }
+        for index in worktrees.indices { worktrees[index].title = titles.title(for: worktrees[index]) }
         return worktrees
     }
 

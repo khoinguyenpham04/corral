@@ -102,6 +102,47 @@ struct WorktreeTitlesTests {
         #expect(titles.title(for: worktree) == "Second")
     }
 
+    static func at(_ folder: String) -> String { #"{"type":"user","cwd":"\#(folder)","message":{"content":"in \"cwd\":\"/not/this\""}}"# }
+
+    /// A path used again: the session that worked in the worktree there before isn't this one's.
+    @Test func aSessionFromBeforeTheWorktreeIsNotIts() throws {
+        let main = try sandbox.repo("meadow", worktrees: [("meadow/wt/iframe-block", "noah/iframe-block")])
+        let worktree = try #require(WorktreeCatalog.worktrees(in: [main + "/" + Sandbox.dotGit], dotGit: Sandbox.dotGit).first)
+        let made = try #require(WorktreeTitles.made(worktree.adminDir))
+        #expect(abs(made.timeIntervalSinceNow) < 60)
+        func write(_ name: String, _ title: String, _ modified: Date) throws {
+            let path = "home/.claude/projects/\(WorktreeTitles.slug(worktree.path))/\(name).jsonl"
+            try sandbox.file(path, Self.line("custom-title", "customTitle", title) + "\n")
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: sandbox.root + "/" + path)
+        }
+        try write("old", "Ninety days ago", made.addingTimeInterval(-90 * 86_400))
+        #expect(titles.title(for: worktree) == nil)
+        #expect(titles.title(for: worktree.path) == "Ninety days ago")
+        try write("new", "This one", made.addingTimeInterval(5))
+        #expect(titles.title(for: worktree) == "This one")
+    }
+
+    /// "app-v1.2" and "app-v1-2" keep their transcripts in the same folder. What a transcript
+    /// says about where it ran tells them apart.
+    @Test func foldersWithTheSameSlugAreToldApart() throws {
+        let dotted = "/Users/me/app-v1.2", dashed = "/Users/me/app-v1-2"
+        let folder = "home/.claude/projects/\(WorktreeTitles.slug(dotted))"
+        #expect(WorktreeTitles.slug(dashed) == WorktreeTitles.slug(dotted))
+        try sandbox.file(folder + "/a.jsonl", [Self.at(dotted + "/src"), Self.line("custom-title", "customTitle", "Dotted")].joined(separator: "\n") + "\n")
+        #expect(titles.title(for: dotted) == "Dotted")
+        #expect(titles.title(for: dashed) == nil)
+        try sandbox.file(folder + "/b.jsonl", [Self.at(dashed), Self.line("custom-title", "customTitle", "Dashed")].joined(separator: "\n") + "\n")
+        #expect(titles.title(for: dotted) == "Dotted" && titles.title(for: dashed) == "Dashed")
+        // Started somewhere else and moved into it: still its own.
+        try sandbox.file(folder + "/a.jsonl", [Self.at("/Users/me/app"), Self.at(dotted), Self.line("custom-title", "customTitle", "Moved in")].joined(separator: "\n") + "\n")
+        #expect(titles.title(for: dotted) == "Moved in")
+        // Not said near either end of a long one, except where the other folder is.
+        let middle = Array(repeating: Self.filler, count: 300)
+        try sandbox.file(folder + "/a.jsonl", (middle + [Self.at(dotted + "/src"), Self.line("custom-title", "customTitle", "Long")]).joined(separator: "\n") + "\n")
+        try FileManager.default.removeItem(atPath: sandbox.root + "/" + folder + "/b.jsonl")
+        #expect(titles.title(for: dotted) == "Long" && titles.title(for: dashed) == nil)
+    }
+
     @Test func discoverNamesEachWorktree() throws {
         let main = try sandbox.repo("meadow", worktrees: [("meadow/.claude/worktrees/iframe-block", "noah/iframe-block"), ("meadow/.claude/worktrees/plain", "noah/plain")])
         let named = sandbox.root + "/meadow/.claude/worktrees/iframe-block"
