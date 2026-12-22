@@ -24,6 +24,15 @@ public struct PanelActions {
     public var trash: @MainActor ([IdleWorktree]) -> Void = { _ in }
     /// Asks in a dialog first, for moving several at once.
     public var confirmTrash: @MainActor ([IdleWorktree]) -> Void = { _ in }
+    /// Opens the review before a clean-up with these worktrees, and starts checking each.
+    public var review: @MainActor ([IdleWorktree]) -> Void = { _ in }
+    public var cancelReview: @MainActor () -> Void = {}
+    /// Moves the worktrees left checked in the review to the Trash.
+    public var cleanUp: @MainActor () -> Void = {}
+    /// Brings a cleaned-up worktree back: out of the Trash while it's there, else made again.
+    public var restore: @MainActor (SavedCopy) -> Void = { _ in }
+    public var revealSaved: @MainActor (SavedCopy) -> Void = { _ in }
+    public var deleteSaved: @MainActor (SavedCopy) -> Void = { _ in }
     public var reveal: @MainActor (String) -> Void = { _ in }
     public var openTerminal: @MainActor (String) -> Void = { _ in }
     public var copy: @MainActor (String) -> Void = { _ in }
@@ -56,6 +65,48 @@ public struct Toast: Identifiable, Equatable, Sendable {
         self.detail = detail
         self.action = action
         self.actionTitle = actionTitle
+    }
+}
+
+/// The review before a clean-up: every worktree that would go, what Corral would save from
+/// each and what it wouldn't, checked while it's being read.
+public struct CleanUpReview: Sendable {
+    public enum Check: Sendable {
+        case checking
+        case ready(SavePlan)
+        /// It stays, and why.
+        case stays(String)
+    }
+
+    public struct Row: Sendable, Identifiable {
+        public var item: IdleWorktree
+        public var check: Check
+        /// Left checked by the person, so it goes when it can.
+        public var included: Bool
+        public var id: String { item.id }
+
+        public init(item: IdleWorktree, check: Check = .checking, included: Bool = true) {
+            self.item = item
+            self.check = check
+            self.included = included
+        }
+    }
+
+    public var rows: [Row]
+    /// When it opened: a click meant for the button that opened it doesn't count as the go-ahead.
+    public var openedAt: Date
+
+    public init(rows: [Row], openedAt: Date = Date()) {
+        self.rows = rows
+        self.openedAt = openedAt
+    }
+
+    /// The ones that will move: checked by Corral, and left checked by the person.
+    public var going: [Row] {
+        rows.filter { if case .ready = $0.check { $0.included } else { false } }
+    }
+    public var isChecking: Bool {
+        rows.contains { if case .checking = $0.check { $0.included } else { false } }
     }
 }
 
@@ -96,6 +147,12 @@ public final class PanelModel {
     public var disk: DiskReport? {
         didSet { forgetUnchecked() }
     }
+    /// The review before a clean-up, while it's open. It takes the Disk tab's place.
+    public var review: CleanUpReview?
+    /// How far a clean-up under way has got.
+    public var cleaning: DiskReport.Progress?
+    /// Worktrees Corral cleaned up and can bring back, newest first.
+    public var savedCopies: [SavedCopy] = []
     /// Worktrees going to the Trash right now. Their rows say so and offer nothing to click.
     public var trashing: Set<String> = []
     /// Ready worktrees the user unchecked, by path: Clean Up leaves them where they are. One

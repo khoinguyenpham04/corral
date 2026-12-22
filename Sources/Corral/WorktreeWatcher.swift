@@ -116,23 +116,57 @@ final class WorktreeWatcher {
         )
     }
 
-    /// Moves worktrees to the Trash. Each is looked at again first, which takes a moment; then
-    /// `look` takes a fresh look at what's running, right before anything moves.
-    func trash(
-        _ items: [IdleWorktree], hibernated: [HibernationRecord],
-        look: () async -> (processes: [ProcessRecord], running: [String: String])
-    ) async -> WorktreeTrash.Result {
-        let checked = await Self.background(.userInitiated) { WorktreeTrash.check(items) }
-        let (processes, running) = await look()
-        let store = monitor.store
-        let result = await Self.background(.userInitiated) {
-            WorktreeTrash.move(checked, processes: processes, running: running, hibernated: hibernated, store: store)
+    /// Looks carefully at each worktree for the review before a clean-up, a few at a time,
+    /// handing each over as it's done. Stops early when the surrounding task is cancelled.
+    func check(_ items: [IdleWorktree], each: (WorktreeTrash.Checked) -> Void) async {
+        for item in items where !Task.isCancelled {
+            each(await Self.background(.userInitiated) { WorktreeTrash.check(item) })
         }
-        let now = Date()
-        for item in result.trashed { justTrashed[item.path] = now }
-        worktrees.removeAll { justTrashed[$0.path] != nil }
-        if !result.trashed.isEmpty { hasTrashed = true }
+    }
+
+    /// Cleans up worktrees one at a time, each right after a fresh `look` at what's running.
+    /// `each` hears what became of every one as it happens.
+    func cleanUp(
+        _ checked: [WorktreeTrash.Checked], hibernated: [HibernationRecord],
+        look: () async -> (processes: [ProcessRecord], running: [String: String]), each: (WorktreeTrash.Outcome) -> Void
+    ) async -> WorktreeTrash.Result {
+        let store = monitor.store
+        var result = WorktreeTrash.Result()
+        for check in checked {
+            let (processes, running) = await look()
+            let outcome = await Self.background(.userInitiated) {
+                WorktreeTrash.clean(check, processes: processes, running: running, hibernated: hibernated, changed: true, store: store)
+            }
+            switch outcome {
+            case let .trashed(item):
+                result.trashed.append(item)
+                justTrashed[item.path] = Date()
+                worktrees.removeAll { $0.path == item.path }
+                hasTrashed = true
+            case let .kept(kept): result.kept.append(kept)
+            }
+            each(outcome)
+        }
         return result
+    }
+
+    /// The worktrees Corral cleaned up and still has a copy of, newest first.
+    func savedCopies() async -> [SavedCopy] {
+        let store = monitor.store
+        return await Self.background(.utility) { SavedCopies.shared.list(trashed: store.trashed) }
+    }
+
+    /// Makes a worktree again from its copy, once the Trash has been emptied.
+    func restore(_ copy: SavedCopy) async -> SavedCopies.Restored {
+        let result = await Self.background(.userInitiated) { SavedCopies.shared.restore(copy) }
+        justTrashed[copy.path] = nil
+        await discover()
+        refresh()
+        return result
+    }
+
+    func deleteSaved(_ copy: SavedCopy) async -> Bool {
+        await Self.background(.userInitiated) { SavedCopies.shared.delete(copy) }
     }
 
     /// Puts worktrees back where they were, back on their branches, and back on the list.

@@ -203,6 +203,8 @@ struct Output {
             // The remote's copy of main is still main to whoever reads this.
             context.append("merged into " + (base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base))
             if tier == .review, let edited { context.append(edited) }
+        case (_, .noBase?): context.append("no main branch to compare with")
+        case (_, .empty?): context.append("nothing committed here")
         case let (_, .open(commits, base)?):
             context.append(commits == 1 ? "1 commit not in \(base)" : "\(commits) commits not in \(base)")
         case (_, nil):

@@ -374,6 +374,8 @@ struct DiskRow: View {
         let saves = item.saves > 0 ? "saves \(changes(item.saves))" : nil
         let reason: String? = switch item.landing {
         case let .landed(into): tier == .ready ? "merged into \(into)" : nil
+        case .empty: "nothing committed here"
+        case .noBase: "no main branch to compare with"
         case let .open(commits, base): "\(commits == 1 ? "1 commit" : "\(commits) commits") not in \(base)"
         case nil: "branch not checked yet"
         }
@@ -394,7 +396,11 @@ struct DiskRow: View {
         lines.append(about.joined(separator: " · "))
         switch item.landing {
         case let .landed(into):
-            lines.append("Its work is all in \(into): merged, rebased or squashed in, or it never had commits of its own.")
+            lines.append("The commits made in it are all in \(into): merged, rebased or squashed in.")
+        case let .empty(base):
+            lines.append("Nothing was ever committed in it: it's still on a commit \(base) has.")
+        case .noBase:
+            lines.append("Its repository has no main branch Corral can find to compare it with.")
         case let .open(commits, base):
             lines.append("Its branch has \(commits == 1 ? "1 commit" : "\(commits) commits") that \(base) doesn't.")
         case nil:

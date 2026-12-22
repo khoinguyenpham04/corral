@@ -333,13 +333,13 @@ struct IdleReportTests {
         #expect(report.freeable == 5020 << 20)
     }
 
-    /// Saving copies new files into the repository, so a worktree with more of them than
-    /// Corral will copy stays, while one with a few small ones goes.
-    @Test func bigNewFilesKeepAWorktree() {
+    /// A worktree with more changed and new files than Corral will copy stays, while one with a
+    /// few small ones goes.
+    @Test func bigChangesKeepAWorktree() {
         var small = measured(500, changes: 2)
-        small.git.untrackedBytes = 3 << 20
+        small.git.changedBytes = 3 << 20
         var big = measured(400, changes: 2)
-        big.git.untrackedBytes = GitState.saveLimit + 1
+        big.git.changedBytes = GitState.saveLimit + 1
         let report = IdleWorktrees.report(
             [worktree("small"), worktree("big")], measured: ["/w/small": small, "/w/big": big], running: [], processes: [], hibernated: []
         )
@@ -347,6 +347,39 @@ struct IdleReportTests {
         #expect(byName["small"]?.canTrash == true)
         #expect(byName["big"]?.holds == [.changes(2), .tooBigToSave(GitState.saveLimit + 1)])
         #expect(byName["big"]?.canTrash == false)
+    }
+
+    /// Ready means finished: everything committed is in the default branch, nothing is
+    /// uncommitted but files tools leave behind, nobody touched it for a day, and nothing changed
+    /// since Corral looked. Anything less is for the person to decide.
+    @Test func readyMeansFinished() {
+        func item(
+            _ landing: Landing?, changes: Int = 0, work: Int? = 0, edited: TimeInterval = -3 * 86_400, changed: TimeInterval? = nil, stale: Bool = false
+        ) -> Tier {
+            var entry = measured(100, changes: changes, edited: edited)
+            entry.git.work = work
+            entry.git.lastChanged = changed.map { Self.now.addingTimeInterval($0) }
+            return IdleWorktree(
+                worktree: worktree("w"), usage: entry.usage, git: entry.git, landing: landing, holds: changes > 0 ? [.changes(changes)] : [], isStale: stale
+            ).tier(now: Self.now)
+        }
+        #expect(item(.landed(into: "main")) == .ready)
+        #expect(item(.empty(base: "main")) == .ready)
+        // Only .claude/launch.json and the like.
+        #expect(item(.landed(into: "main"), changes: 1, work: 0) == .ready)
+        // All its work uncommitted, on a branch nothing was ever committed to.
+        #expect(item(.empty(base: "main"), changes: 40, work: 40) == .review)
+        #expect(item(.landed(into: "main"), changes: 2, work: 1) == .review)
+        #expect(item(.open(commits: 1, base: "main")) == .review)
+        #expect(item(.noBase) == .review)
+        #expect(item(nil) == .review)
+        // Measured by an older Corral, which didn't tell work from leftovers.
+        #expect(item(.landed(into: "main"), work: nil) == .review)
+        // Touched in the last day, even in a folder that doesn't count as an edit.
+        #expect(item(.landed(into: "main"), edited: -3600) == .review)
+        #expect(item(.landed(into: "main"), changes: 1, work: 0, changed: -3600) == .review)
+        // Changed since Corral looked inside.
+        #expect(item(.landed(into: "main"), stale: true) == .review)
     }
 
     /// Corral's own git commands, and what they start, work inside the worktrees they check.

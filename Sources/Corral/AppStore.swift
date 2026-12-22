@@ -495,14 +495,16 @@ final class AppStore {
         model.trashing.formUnion(ids)
         let engine = self.engine
         Task {
-            let result = await worktrees.trash(targets, hibernated: store.all()) {
+            var checked: [WorktreeTrash.Checked] = []
+            await worktrees.check(targets) { checked.append($0) }
+            let result = await worktrees.cleanUp(checked, hibernated: store.all()) {
                 // What runs where right now, by the same reckoning as the list's.
                 let snapshot = await engine.snapshot()
                 let running = Dictionary(
                     snapshot.checkouts.map { ($0.path, $0.groups.first?.displayTitle ?? "Something") }, uniquingKeysWith: { first, _ in first }
                 )
                 return (await engine.processTable(), running)
-            }
+            } each: { _ in }
             model.trashing.subtract(ids)
             activity.append(result.trashed.map { ActivityEntry(.trashed, $0, source: .panel) })
             reloadActivity()
