@@ -188,6 +188,15 @@ public enum DiskText {
             : "\(files.formatted()) large ignored files go to the Trash and aren't saved."
     }
 
+    /// What a clean-up leaves alone, in one line. One on no branch has none to promise.
+    public static func stays(_ review: CleanUpReview) -> String {
+        let rows = review.wanted
+        let onBranch = rows.contains { $0.item.worktree.branch != nil }
+        return rows.count == 1
+            ? (onBranch ? "Its branch stays. " : "") + "The Trash keeps the folder until you empty it."
+            : (onBranch ? "Branches stay. " : "") + "The Trash keeps the folders until you empty it."
+    }
+
     /// "2 stay where they are.", or nil when everything can go.
     public static func staying(_ review: CleanUpReview) -> String? {
         let count = review.staying.count
@@ -207,9 +216,10 @@ public enum DiskText {
     }
 
     /// "saves 3 files, 12 KB".
-    static func keeps(_ plan: SavePlan) -> String {
+    static func keeps(_ plan: SavePlan, sized: Bool = true) -> String {
         let files = plan.files.count + plan.deleted.count
-        return files == 0 ? "nothing to save" : "saves \(count(files, "file", "files")), \(size(plan.bytes))"
+        guard files > 0 else { return "nothing to save" }
+        return "saves " + count(files, "file", "files") + (sized ? ", " + size(plan.bytes) : "")
     }
 
     /// One file in a row's list: what isn't saved first, then what is.
@@ -218,6 +228,9 @@ public enum DiskText {
         public var note: String
         public var size: String?
         public var isSaved: Bool
+
+        var name: String { (path as NSString).lastPathComponent }
+        var folder: String { (path as NSString).deletingLastPathComponent }
     }
 
     static func files(_ plan: SavePlan) -> [FileLine] {

@@ -103,8 +103,8 @@ public struct DiskList: Sendable, Equatable {
         /// Fixed, so the whole list's height is known without laying it out.
         public var height: CGFloat {
             switch self {
-            case .section: 34
-            case .repository: 26
+            case .section: 38
+            case .repository: 30
             case .row, .copy: 50
             }
         }

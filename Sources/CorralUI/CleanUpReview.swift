@@ -111,7 +111,7 @@ public struct CleanUpReview: Sendable {
 
         public var height: CGFloat {
             switch self {
-            case .repository: 26
+            case .repository: 30
             case let .row(row, _): row.stays.map { 36 + 14 * CGFloat(CleanUpReview.lines($0)) } ?? 50
             case .file, .more: 20
             }

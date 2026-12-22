@@ -147,7 +147,8 @@ struct DiskSectionHeader: View {
             }
         }
         .keyRing(focused, radius: 10)
-        .padding(.vertical, 3)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
         .id(DiskList.id(id))
     }
 
@@ -162,7 +163,6 @@ struct DiskSectionHeader: View {
 /// A repository's name, a checkbox for its worktrees in the section and what they free, over
 /// its rows.
 struct RepositoryHeader: View {
-    @Environment(\.palette) private var palette
     let repository: DiskList.Repository
     let model: PanelModel
     @State private var hovering = false
@@ -188,6 +188,7 @@ struct RepositoryHeader: View {
             .onTapGesture { if checkable { model.toggleAll(repository.items, in: repository.section) } }
             .lazyHelp(hovering) { Format.path(repository.path) }
             .keyRing(focused, radius: 8)
+            .padding(.top, 6)
             .id(DiskList.Entry.repository(repository).id)
     }
 }
@@ -212,7 +213,7 @@ struct RepositoryLine: View {
         .padding(.leading, 10 + DiskRow.textInset)
         // Under the rows' sizes, which sit inside the same 10 pt.
         .padding(.trailing, 10)
-        .frame(height: 26)
+        .frame(height: 24)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
@@ -550,7 +551,7 @@ struct Chevron: View {
 
 /// Find a worktree among many, and the order they come in.
 struct DiskTools: View {
-    static let height: CGFloat = 40
+    static let height: CGFloat = 38
 
     @Environment(\.palette) private var palette
     @Bindable var model: PanelModel
@@ -573,8 +574,8 @@ struct DiskTools: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.ember.opacity(typing ? 0.7 : 0), lineWidth: 1))
             sort
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 14)
+        // The field's edge over the checkboxes', the arrows over the sizes'.
+        .padding(.horizontal, 18)
         .frame(height: Self.height, alignment: .bottom)
         .onChange(of: model.stop == .search) { _, search in if typing != search { typing = search } }
         .onChange(of: typing) {

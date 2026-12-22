@@ -528,7 +528,11 @@ struct DiskControls: View {
         if let progress = model.disk?.progress {
             Quiet(text: "Measuring \(progress.done) of \(progress.total)…")
         } else if !checked.isEmpty {
-            Quiet(text: "Branches always stay")
+            // Review takes everything checked, which a search may be hiding.
+            let hidden = model.query.isEmpty ? 0 : checked.count - model.list.sections.reduce(0) { count, section in
+                count + section.items.count { model.isChecked($0, in: section.id) && !model.trashing.contains($0.id) }
+            }
+            Quiet(text: hidden > 0 ? "\(hidden.formatted()) checked not shown" : "Branches always stay")
         } else if !model.list.ready.isEmpty || !model.list.review.isEmpty {
             Quiet(text: "Check worktrees to clean them up")
         } else if model.list.total > 0 {
@@ -558,11 +562,11 @@ struct DiskControls: View {
         Button {
             model.confirmReview()
         } label: {
-            CapsuleLabel(title: review.isChecking ? "Checking \(review.checked) of \(review.rows.count)…" : count == 0 ? "Nothing to move" : "Move \(count.formatted()) to Trash")
+            CapsuleLabel(title: review.isChecking ? "Checking \(review.checked) of \(review.rows.count)…" : count == 0 ? "Nothing to move" : count == 1 ? "Move to Trash" : "Move \(count.formatted()) to Trash")
         }
         .buttonStyle(CapsuleStyle(kind: .fill))
         .disabled(!review.isReady)
-        .help(review.isReady ? "Undo, or Recently cleaned up, brings them back." : review.isChecking ? "Ready once Corral has looked inside each one" : "")
+        .help(review.isReady ? "Undo, or Recently cleaned up, brings \(count == 1 ? "it" : "them") back." : review.isChecking ? "Ready once Corral has looked inside each one" : "")
         .keyRing(model.stop == .primary, radius: 14)
     }
 

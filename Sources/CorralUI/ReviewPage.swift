@@ -17,7 +17,7 @@ struct ReviewPage: View {
                 .padding(.bottom, 6)
             Windowed(entries: entries, offsets: entries.reduce(into: [0]) { $0.append($0[$0.count - 1] + $1.height) }, model: model) { entry in
                 switch entry {
-                case let .repository(_, name): RepositoryLine(name: name)
+                case let .repository(_, name): RepositoryLine(name: name).padding(.top, 6)
                 case let .row(row, open): ReviewRow(row: row, open: open, moving: review.moving == row.id, model: model)
                 case let .file(_, file): FileRow(file: file)
                 case let .more(_, count): FileMore(count: count)
@@ -42,7 +42,7 @@ struct ReviewSummary: View {
                 Text("Cleaning up \(DiskText.count(cleaning.total, "worktree", "worktrees"))")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(palette.text)
-                line("Corral saves each one's files, then moves its folder to the Trash.", palette.text2)
+                line("Files are saved first, then each folder moves to the Trash.", palette.text2)
             } else {
                 Text(DiskText.summary(review))
                     .font(.system(size: 13.5, weight: .semibold))
@@ -51,7 +51,7 @@ struct ReviewSummary: View {
                 line(DiskText.saves(review), palette.text2)
                 if let leftOut = DiskText.leftOut(review) { line(leftOut, palette.mangoText) }
                 if let staying = DiskText.staying(review) { line(staying, palette.mangoText) }
-                line("Branches stay. The Trash keeps the folders until you empty it.", palette.text3)
+                line(DiskText.stays(review), palette.text3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,17 +105,19 @@ struct ReviewRow: View {
             Text(row.item.usage.map { Format.bytes($0.freeable) } ?? "—")
                 .font(Typeface.number)
                 .foregroundStyle(row.included && row.stays == nil ? palette.text : palette.text3)
-            Button {
-                model.toggleFiles(row.id)
-            } label: {
-                Chevron(open: open)
-                    .frame(width: 18, height: 34, alignment: .trailing)
-                    .contentShape(Rectangle())
+            if !cleaning {
+                Button {
+                    model.toggleFiles(row.id)
+                } label: {
+                    Chevron(open: open)
+                        .frame(width: 18, height: 34, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(Pressable())
+                .help(open ? "Hide its files" : "Show the files Corral saves")
+                .opacity(hasFiles ? 1 : 0)
+                .disabled(!hasFiles)
             }
-            .buttonStyle(Pressable())
-            .help(open ? "Hide its files" : "Show the files Corral saves")
-            .opacity(hasFiles ? 1 : 0)
-            .disabled(!hasFiles)
         }
         .overlay(alignment: .leading) {
             if checkable { CheckMark(state: row.included ? .on : .off, lit: hovering) }
@@ -154,7 +156,8 @@ struct ReviewRow: View {
         switch row.check {
         case .checking: return [landing, ("checking…", .quiet)]
         case let .ready(plan):
-            return [landing, (DiskText.keeps(plan) + (plan.leftOut.isEmpty ? "" : ", \(plan.leftOut.count) not saved"), plan.leftOut.isEmpty ? .plain : .mango)]
+            guard !plan.leftOut.isEmpty else { return [landing, (DiskText.keeps(plan), .plain)] }
+            return [landing, (DiskText.keeps(plan, sized: false), .plain), ("\(plan.leftOut.count.formatted()) not saved", .mango)]
         case .stays: return []
         }
     }
@@ -176,13 +179,14 @@ struct FileRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(file.path)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(palette.text2)
+            // The name first: a long folder is what can give way.
+            (Text(file.name).foregroundStyle(palette.text2) + Text("  " + file.folder).foregroundStyle(palette.text3))
+                .font(Typeface.caption)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
             Spacer(minLength: 4)
             Text(file.note)
+                .fixedSize()
                 .font(.system(size: 10.5))
                 .foregroundStyle(file.isSaved ? palette.text3 : palette.mangoText)
             Text(file.size ?? "")
