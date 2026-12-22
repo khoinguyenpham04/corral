@@ -162,15 +162,15 @@ struct Output {
         let now = Date()
         line(bold("Idle worktrees") + dim(" · \(items.count) with nothing running in them · removing them all would free ") + Format.bytes(report.freeable))
         // Names get the room they need and the reason gets the rest.
-        let longest = items.map(\.worktree.name.count).max() ?? 0
-        let nameWidth = min(max(24, width - 60), max(16, longest + 2))
-        let cellWidth = max(38, width - nameWidth - 22)
+        let longest = items.map(\.worktree.label.count).max() ?? 0
+        let nameWidth = min(max(24, width - 64), max(16, longest + 2))
+        let cellWidth = max(42, width - nameWidth - 22)
         let tiers = Dictionary(grouping: items) { $0.tier(now: now) }
         for tier in Tier.allCases {
             guard let rows = tiers[tier] else { continue }
             let (title, about) = switch tier {
-            case .ready: ("Ready", "merged, and untouched for a day")
-            case .review: ("Review", "not merged, edited in the last day, or Corral can't tell")
+            case .ready: ("Ready", "nothing in them main doesn't have, and untouched for a day")
+            case .review: ("Review", "work main doesn't have, edited in the last day, or Corral can't tell")
             case .keep: ("Keeping", "something holds these where they are")
             }
             line("")
@@ -186,37 +186,63 @@ struct Output {
             line("None are ready yet. \(review.count) can go to the Trash once you've looked" + dim(": the Disk tab in Corral's panel."))
         }
         if items.contains(where: { $0.tier(now: now) != .keep && $0.saves > 0 }) {
-            line(dim("Changes that aren't committed are saved to git before a worktree moves."))
+            line(dim("Corral keeps a copy of changes that aren't committed before it moves a worktree."))
         }
         line(dim("Sizes are what moving to the Trash frees. Files shared with other copies, like pnpm's store, stay, so they don't count."))
     }
 
-    /// One worktree: its name, its repo, why it's in its tier, and what moving it frees.
+    /// One worktree: what it's called, why it's in its tier, and what moving it frees. Its repo
+    /// and folder follow on a line of their own when the folder is called something else.
     func diskLine(_ item: IdleWorktree, tier: Tier, nameWidth: Int, cellWidth: Int, now: Date) {
-        var context = [item.worktree.repoName]
-        let edited = item.usage?.lastEdited.map { "edited " + Format.ago(now.timeIntervalSince($0)) }
-        let hold = item.holds.first { !$0.isSaveable } ?? item.holds.first
+        var context: [String] = []
+        let work = item.git?.work ?? 0
+        let uncommitted = work == 1 ? "1 uncommitted file" : "\(work) uncommitted files"
+        // The remote's copy of main is still main to whoever reads this.
+        func short(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
+        let hold = item.holds.first { !$0.isSaveable }
         switch (tier, item.landing) {
         case (.keep, _):
             context.append(hold?.caption ?? (item.usage == nil ? "Not measured yet" : Hold.unchecked.caption))
+        case (_, .empty?):
+            context.append(work > 0 ? "\(uncommitted), nothing committed" : "nothing committed")
         case let (_, .landed(into: base)?):
-            // The remote's copy of main is still main to whoever reads this.
-            context.append("merged into " + (base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base))
-            if tier == .review, let edited { context.append(edited) }
-        case (_, .noBase?): context.append("no main branch to compare with")
-        case (_, .empty?): context.append("nothing committed here")
+            context.append("merged into \(short(base))")
+            if work > 0 { context.append(uncommitted) }
         case let (_, .open(commits, base)?):
-            context.append(commits == 1 ? "1 commit not in \(base)" : "\(commits) commits not in \(base)")
+            context.append("\(commits == 1 ? "1 commit" : "\(commits) commits") not in \(short(base))")
+            if work > 0 { context.append(uncommitted) }
+        case (_, .noBase?):
+            context.append("no main branch to compare with")
+            if work > 0 { context.append(uncommitted) }
         case (_, nil):
-            if let edited { context.append(edited) }
+            context.append("git couldn't compare it with main")
+            if work > 0 { context.append(uncommitted) }
         }
-        if tier != .keep, let hold { context.append(hold.isSaveable ? hold.label : hold.caption) }
-        if let manager = item.worktree.manager { context.append(manager) }
+        if tier == .review {
+            if item.isStale { context.append("just changed") }
+            // What's uncommitted says more, unless it was only just worked on.
+            if let touched = item.lastTouched, work == 0 || now.timeIntervalSince(touched) < Tier.quiet {
+                context.append("edited " + Format.ago(now.timeIntervalSince(touched)))
+            }
+        }
+        let folder = folder(item.worktree)
+        let place = [item.worktree.repoName, folder, item.worktree.manager].compactMap { $0 }
+        if folder == nil { context += place }
         let cell = fit(context.joined(separator: " · "), cellWidth)
         let size = item.usage.map { Format.bytes($0.freeable) } ?? "—"
         // Not when pnpm's or bun's packages were left out of what it takes on disk.
         let shared = item.usage.map { $0.shared >= 100 << 20 && $0.sampled != true ? dim("  of " + Format.bytes($0.allocated)) : "" } ?? ""
-        line(fit(item.worktree.name, nameWidth) + (tier == .keep ? moon(cell) : dim(cell)) + right(size, 9) + shared)
+        line(fit(item.worktree.label, nameWidth) + (tier == .keep ? moon(cell) : dim(cell)) + right(size, 9) + shared)
+        if folder != nil { line(dim("  " + place.joined(separator: " · "))) }
+    }
+
+    /// The worktree's folder, when what it's called doesn't give it away: the last part of its
+    /// path, or the last two when that's only the repo's name again.
+    func folder(_ worktree: LinkedWorktree) -> String? {
+        let parts = worktree.path.split(separator: "/")
+        guard let last = parts.last else { return nil }
+        let folder = last == worktree.repoName ? parts.suffix(2).joined(separator: "/") : String(last)
+        return folder.hasPrefix(worktree.label) ? nil : folder
     }
 
     func recordLine(_ record: HibernationRecord) {

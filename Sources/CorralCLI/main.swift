@@ -263,21 +263,13 @@ case "stop":
 case "disk":
     let snapshot = await engine.snapshot()
     let monitor = WorktreeMonitor()
-    let worktrees = monitor.discover(snapshot.checkouts)
-    let running = Set(snapshot.checkouts.map(\.path))
-    var measured = monitor.store.measured
-    let stale = worktrees.filter { !running.contains($0.path) && monitor.isStale($0, entry: measured[$0.path]) }
     let progress = isatty(STDERR_FILENO) == 1
-    for (index, worktree) in stale.enumerated() {
-        if progress { FileHandle.standardError.write(Data("\rMeasuring \(index + 1) of \(stale.count)…".utf8)) }
-        if let entry = monitor.measure(worktree) { measured[worktree.path] = entry }
+    let report = monitor.report(
+        monitor.discover(snapshot.checkouts), running: Set(snapshot.checkouts.map(\.path)), processes: await engine.processTable(),
+        hibernated: store.all()
+    ) { done, total in
+        if progress { FileHandle.standardError.write(Data("\rMeasured \(done) of \(total)…\(done == total ? "\r\u{1B}[K" : "")".utf8)) }
     }
-    if progress { FileHandle.standardError.write(Data("\r\u{1B}[KChecking which branches are merged…".utf8)) }
-    let landings = monitor.landings(worktrees.filter { !running.contains($0.path) })
-    if progress { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) }
-    let report = IdleWorktrees.report(
-        worktrees, measured: measured, running: running, processes: await engine.processTable(), hibernated: store.all(), landings: landings
-    )
     if json { emit(TieredReport(report: report, now: Date())) } else { out.disk(report) }
 
 case "log":

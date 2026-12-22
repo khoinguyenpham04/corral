@@ -864,6 +864,19 @@ struct WorktreeMonitorTests {
         var answered = entry
         answered.git = GitState(changes: 0, unsavedCommits: 0, work: 0, checkedAt: now)
         #expect(!monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(86_401)))
+        #expect(monitor.isStale(worktree, entry: answered, limit: WorktreeMonitor.unheardBackstop, now: now.addingTimeInterval(86_401)))
+        // An older Corral measured it, and didn't tell work from what tools leave behind.
+        var older = answered
+        older.git.work = nil
+        #expect(monitor.isStale(worktree, entry: older, now: now.addingTimeInterval(60)))
+        #expect(!monitor.isSizeStale(worktree, entry: older, now: now.addingTimeInterval(60)))
+        // What git's files say shows at once: a commit, a checkout, a reset that only moved the branch.
+        #expect(!monitor.looksChanged(worktree, since: entry.git))
+        try sandbox.file("meadow/dot-git/worktrees/iframe-block/logs/HEAD", "a commit")
+        #expect(monitor.looksChanged(worktree, since: entry.git))
+        // Read again as git has it now.
+        try sandbox.file("meadow/dot-git/worktrees/iframe-block/locked", "")
+        #expect(monitor.reread(worktree)?.locked == true)
         #expect(monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(7 * 86_400 + 1)))
         try sandbox.file("meadow/.claude/worktrees/iframe-block/README.md", "new at the top")
         #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(60)))
@@ -895,6 +908,51 @@ struct WorktreeStoreTests {
         #expect(store.trashed.map(\.name) == ["iframe-block"])
         store.save("/w/c", WorktreeStore.Measured(usage: DiskUsage(), git: GitState(changes: 0, unsavedCommits: 0, checkedAt: Date()), measuredAt: Date(), signature: ""))
         #expect(try backups() == 1)
+    }
+
+    /// A file that's there but can't be read is left as it is: what's in it isn't lost, nothing
+    /// is reported as saved, and it's not taken for an empty one.
+    @Test func aFileThatCantBeReadIsLeftAlone() throws {
+        let sandbox = try Sandbox()
+        let url = URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json")
+        let store = WorktreeStore(url: url)
+        #expect(store.load()?.measured.isEmpty == true)
+        let entry = WorktreeStore.Measured(usage: DiskUsage(), git: GitState(changes: 0, unsavedCommits: 0, work: 0, checkedAt: Date()), measuredAt: Date(), signature: "")
+        store.save("/w/a", entry)
+        let before = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(store.load() == nil)
+        store.save("/w/b", entry)
+        #expect(!store.addTrashed(TrashedWorktree(
+            name: "a", repoName: "r", path: "/w/a", trashedPath: "", adminDir: "/r", repoPath: "/r", branch: nil, freeable: 0, trashedAt: Date()
+        )))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #expect(try Data(contentsOf: url) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.root + "/Corral").sorted() == [".worktrees.lock", "worktrees.json"])
+        #expect(store.load()?.measured.keys.sorted() == ["/w/a"])
+    }
+
+    /// Git is asked and sizes are measured side by side: whichever answer from git is newer
+    /// stays, and one from an older Corral never replaces a full one.
+    @Test func theNewerAnswerStays() throws {
+        let sandbox = try Sandbox()
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func git(_ changes: Int, _ seconds: TimeInterval, work: Int? = 0) -> GitState {
+            GitState(changes: changes, unsavedCommits: 0, work: work, checkedAt: start.addingTimeInterval(seconds))
+        }
+        func entry(_ git: GitState, files: Int) -> WorktreeStore.Measured {
+            WorktreeStore.Measured(usage: DiskUsage(files: files), git: git, measuredAt: git.checkedAt, signature: "")
+        }
+        store.save(["/w/a": git(1, 0)])
+        #expect(store.measured.isEmpty)
+        store.save("/w/a", entry(git(1, 0), files: 1))
+        store.save(["/w/a": git(2, 20)])
+        #expect(store.measured["/w/a"]?.git.changes == 2 && store.measured["/w/a"]?.usage.files == 1)
+        store.save("/w/a", entry(git(3, 10), files: 5))
+        #expect(store.measured["/w/a"]?.git.changes == 2 && store.measured["/w/a"]?.usage.files == 5)
+        store.save(["/w/a": git(4, 30, work: nil)])
+        #expect(store.measured["/w/a"]?.git.changes == 2)
     }
 
     /// Measurements from before Corral's checks changed are dropped, so everything is asked

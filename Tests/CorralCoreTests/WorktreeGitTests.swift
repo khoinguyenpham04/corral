@@ -189,3 +189,44 @@ struct WorktreeGitTests {
         #expect(WorktreeCatalog.operation(inAdmin: worktree.adminDir) == "revert")
     }
 }
+
+/// `corral disk`, which looks for itself each time it runs.
+struct WorktreeReportTests {
+    /// An edit deep in a worktree, which nothing about its top folder or its git files gives
+    /// away, is in the next report; a locked one isn't asked about and says it's stale.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func everythingItWouldCallReadyIsAskedAgain() throws {
+        let sandbox = try Sandbox()
+        let real = RealGitTests()
+        let main = try real.repo(sandbox)
+        for (path, text) in [("src/deep/a.txt", "a\n"), ("old.txt", "x\n")] { try sandbox.file("feature/" + path, text) }
+        try real.git(["-C", sandbox.root + "/feature", "add", "."])
+        try real.git(["-C", sandbox.root + "/feature", "commit", "-q", "-m", "files"])
+        try real.git(["-C", main, "merge", "-q", "--ff-only", "feature"])
+        try real.git(["-C", main, "worktree", "add", "-q", "--lock", sandbox.root + "/locked", "-b", "locked"])
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let monitor = WorktreeMonitor(store: store, home: sandbox.root + "/home")
+        let checkout = Checkout(path: main, name: "repo", repoName: "repo", repoPath: main, kind: .main)
+        func report(_ now: Date = Date()) -> [String: IdleWorktree] {
+            let report = monitor.report(monitor.discover([checkout]), running: [main], processes: [], hibernated: [], now: now)
+            return Dictionary(uniqueKeysWithValues: report.worktrees.map { (Paths.name($0.worktree.path), $0) })
+        }
+        let tomorrow = Date().addingTimeInterval(2 * 86_400)
+        // A day on it's measured again; measured just now or not, nobody touched it since.
+        #expect(report()["feature"]?.landing == .landed(into: "main"))
+        #expect(report()["feature"]?.tier(now: tomorrow) == .ready)
+
+        let path = try #require(report()["feature"]?.id)
+        let before = try #require(store.measured[path])
+        try sandbox.file("feature/src/deep/a.txt", "edited\n")
+        #expect(!monitor.isSizeStale(try #require(monitor.discover([checkout]).first { $0.branch == "feature" }), entry: before))
+        let after = report()
+        #expect(after["feature"]?.git?.work == 1)
+        #expect(after["feature"]?.isStale == false)
+        #expect(after["feature"]?.tier(now: tomorrow) == .review)
+        #expect(store.measured[path]?.git.work == 1)
+        #expect(store.measured[path]?.measuredAt == before.measuredAt)
+        #expect(after["locked"]?.isStale == true && after["locked"]?.tier() == .keep)
+        // Sizes last a day here.
+        #expect(monitor.isSizeStale(try #require(after["feature"]?.worktree), entry: store.measured[path], limit: WorktreeMonitor.unheardBackstop, now: tomorrow))
+    }
+}

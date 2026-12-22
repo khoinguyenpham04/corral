@@ -36,7 +36,8 @@ struct LandingTests {
 
     func landing(_ main: String, _ name: String) -> Landing? {
         let all = worktrees(main)
-        let records = LandingCheck.records(all, cached: [:], run: LandingCheck.git)
+        let store = WorktreeStore(url: URL(fileURLWithPath: Paths.parent(main) + "/Landings/worktrees.json"))
+        let records = LandingCheck.landings(all, store: store)
         return all.first { $0.path.hasSuffix("/" + name) }.flatMap { records[$0.path]?.landing }
     }
 
@@ -79,21 +80,103 @@ struct LandingTests {
         #expect(landing(main, "feature") == .open(commits: 1, base: "main"))
     }
 
+    /// A detached worktree's commits land too, and one that never made any is empty.
     @Test(.enabled(if: RealGitTests.canUseGit)) func aDetachedHeadInMainHasLanded() throws {
         let sandbox = try Sandbox()
         let main = try repo(sandbox)
-        try commit(sandbox, "repo", "a.txt", "a")
-        try git(["-C", main, "worktree", "add", "-q", "--detach", sandbox.root + "/agent", "main~1"])
-        try commit(sandbox, "repo", "b.txt", "b")
+        try git(["-C", main, "worktree", "add", "-q", "--detach", sandbox.root + "/agent"])
+        #expect(landing(main, "agent") == .empty(base: "main"))
+        try commit(sandbox, "agent", "a.txt", "a")
+        try git(["-C", main, "merge", "-q", "--ff-only", git(["-C", sandbox.root + "/agent", "rev-parse", "HEAD"])])
         #expect(landing(main, "agent") == .landed(into: "main"))
     }
 
-    @Test(.enabled(if: RealGitTests.canUseGit)) func noDefaultBranchMeansNoAnswer() throws {
+    /// Nothing was ever committed in it, whatever else it was moved to; once something was,
+    /// that stays true even after the branch goes back to where it started.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func aBranchNothingWasCommittedToIsEmpty() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        let feature = sandbox.root + "/feature"
+        #expect(landing(main, "feature") == .empty(base: "main"))
+        // Catching up with main, by a fast-forward or a rebase with nothing to replay, commits nothing.
+        try commit(sandbox, "repo", "a.txt", "main moves on")
+        try git(["-C", feature, "merge", "-q", "main"])
+        try commit(sandbox, "repo", "b.txt", "and on")
+        try git(["-C", feature, "rebase", "-q", "main"])
+        #expect(landing(main, "feature") == .empty(base: "main"))
+        // The same commit as before, so what's remembered about it still stands, but it's not empty.
+        try commit(sandbox, "feature", "c.txt", "tried something")
+        try git(["-C", feature, "reset", "-q", "--hard", "HEAD~1"])
+        #expect(landing(main, "feature") == .landed(into: "main"))
+    }
+
+    /// Commits made on the branch before this worktree had it count too.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func commitsMadeOnTheBranchElsewhereCount() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        try commit(sandbox, "feature", "a.txt", "a")
+        try git(["-C", main, "merge", "-q", "--ff-only", "feature"])
+        try git(["-C", main, "worktree", "remove", sandbox.root + "/feature"])
+        try git(["-C", main, "worktree", "add", "-q", sandbox.root + "/again", "feature"])
+        #expect(landing(main, "again") == .landed(into: "main"))
+    }
+
+    @Test func readsWhatALogEntryDid() {
+        for made in ["commit: x", "commit (initial): x", "commit (amend): x", "commit (merge): x", "cherry-pick: x", "revert: x", "am: x",
+                     "merge main: Merge made by the 'ort' strategy.", "pull: Merge made by the 'ort' strategy.", "rebase (pick): x",
+                     "rebase (squash): x", "rebase (continue): x", "pull --rebase origin main (pick): x", "commit: say so: Fast-forward"] {
+            #expect(LandingCheck.madeCommit(made[...]), "\(made)")
+        }
+        for moved in ["", "branch: Created from HEAD", "checkout: moving from main to feature", "reset: moving to HEAD~1", "merge main: Fast-forward",
+                      "pull: Fast-forward", "pull origin main: Fast-forward", "cherry-pick: fast-forward", "rebase (start): checkout main",
+                      "rebase (finish): returning to refs/heads/feature", "rebase (abort): updating HEAD", "pull --rebase (start): checkout abc",
+                      "clone: from git@example.com:x/y.git", "Branch: renamed refs/heads/a to refs/heads/b"] {
+            #expect(!LandingCheck.madeCommit(moved[...]), "\(moved)")
+        }
+    }
+
+    /// Two branches, neither with a name that says it's the default one: Corral says it can't
+    /// compare, rather than that it hasn't yet, and writes nothing an older Corral can't read.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func noDefaultBranchSaysSo() throws {
         let sandbox = try Sandbox()
         let main = try repo(sandbox, branch: "trunk")
+        // Whatever this Mac starts repositories on.
+        try git(["-C", main, "config", "init.defaultBranch", "no-such-branch"])
         try commit(sandbox, "feature", "a.txt", "a")
-        #expect(worktrees(main).count == 1)
-        #expect(landing(main, "feature") == nil)
+        #expect(landing(main, "feature") == .noBase)
+        #expect(WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Landings/worktrees.json")).landings.isEmpty)
+        // The branch git is told to start repositories on is the default one.
+        try git(["-C", main, "config", "init.defaultBranch", "trunk"])
+        #expect(landing(main, "feature") == .open(commits: 1, base: "trunk"))
+    }
+
+    /// The only branch is the default one, unless it's the worktree's own, which would always
+    /// have everything the worktree does.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func theOnlyBranchIsTheDefault() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox, branch: "trunk")
+        try git(["-C", main, "config", "init.defaultBranch", "no-such-branch"])
+        try git(["-C", main, "worktree", "add", "-q", "--detach", sandbox.root + "/agent"])
+        try git(["-C", main, "worktree", "remove", sandbox.root + "/feature"])
+        try git(["-C", main, "branch", "-q", "-D", "feature"])
+        #expect(landing(main, "agent") == .empty(base: "trunk"))
+        try git(["-C", main, "checkout", "-q", "--detach"])
+        try git(["-C", sandbox.root + "/agent", "checkout", "-q", "trunk"])
+        try commit(sandbox, "agent", "a.txt", "work")
+        #expect(landing(main, "agent") == .noBase)
+    }
+
+    /// What an older Corral wrote down for a worktree nothing was committed in, that it landed,
+    /// doesn't stand; and what's written back is still something it can read.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func olderAnswersAreReadAgain() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Landings/worktrees.json"))
+        let feature = try #require(worktrees(main).first)
+        let head = try git(["-C", main, "rev-parse", "main"])
+        store.saveLandings([feature.path: LandingRecord(head: head, targets: [head], landing: .landed(into: "main"))], checked: [feature.path])
+        #expect(landing(main, "feature") == .empty(base: "main"))
+        #expect(store.landings[feature.path]?.landing == .landed(into: "main"))
     }
 
     /// origin/HEAD names the default branch; the local one is stale, so the remote's has it.
@@ -126,12 +209,12 @@ struct LandingTests {
         let all = worktrees(main)
         let path = try #require(all.first?.path)
 
-        #expect(LandingCheck.landings(all, store: store, run: counting)[path] == .open(commits: 1, base: "main"))
+        #expect(LandingCheck.landings(all, store: store, run: counting)[path]?.landing == .open(commits: 1, base: "main"))
         #expect(calls.count("merge-tree") == 1)
         #expect(store.landings[path]?.landing == .open(commits: 1, base: "main"))
 
         calls.reset()
-        #expect(LandingCheck.landings(all, store: store, run: counting)[path] == .open(commits: 1, base: "main"))
+        #expect(LandingCheck.landings(all, store: store, run: counting)[path]?.landing == .open(commits: 1, base: "main"))
         #expect(calls.count("merge-tree") == 0 && calls.count("rev-list") == 0)
         #expect(calls.total == 2)
 
@@ -139,7 +222,7 @@ struct LandingTests {
         try git(["-C", main, "merge", "-q", "--squash", "feature"])
         try git(["-C", main, "commit", "-q", "-m", "squashed"])
         calls.reset()
-        #expect(LandingCheck.landings(all, store: store, run: counting)[path] == .landed(into: "main"))
+        #expect(LandingCheck.landings(all, store: store, run: counting)[path]?.landing == .landed(into: "main"))
         #expect(calls.count("merge-tree") == 1)
 
         // Gone, it's forgotten.
