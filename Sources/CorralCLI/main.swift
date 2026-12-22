@@ -316,16 +316,20 @@ case "restore":
         out.saved(named, in: SavedCopies.shared.folder)
         fail("\(named.count + others.count) worktrees are called \(name): pick one by the ID in front of it, like corral restore \(first.folder.suffix(8))")
     }
+    var copy = named.first
     if let id = others.first?.id ?? named.first(where: \.isInTrash).map({ copy in trashed.first { $0.id == copy.id || $0.saved == copy.folder }?.id ?? copy.id }) {
         let result = WorktreeTrash.putBack([id], store: .shared)
         activity.append((result.restored + result.offBranch.map(\.worktree) + result.unlinked).map { ActivityEntry(.restored, $0, source: .cli) })
-        if let failure = result.failed.first { fail(failure.reason) }
+        if let failure = result.failed.first, copy == nil || !failure.isGone { fail(failure.reason) }
         if let item = result.restored.first { out.restored(item.name, to: item.path, branch: item.branch) }
         if let off = result.offBranch.first { out.restored(off.worktree.name, to: off.worktree.path, branch: off.worktree.branch, reason: off.reason) }
         if let item = result.unlinked.first {
             out.line("Put back \(item.name)" + out.dim(" · \(Format.path(item.path)). Git no longer lists it as a worktree, but its files are all there."))
         }
-    } else if let copy = named.first {
+        // Otherwise the Trash was emptied since, and the copy is what's left.
+        if result.failed.isEmpty { copy = nil }
+    }
+    if let copy {
         out.line(out.dim("Making \(copy.label) again…"))
         switch SavedCopies.shared.restore(copy) {
         case .onBranch: out.restored(copy.label, to: copy.path, branch: copy.branch)

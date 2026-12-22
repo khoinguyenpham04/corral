@@ -168,10 +168,15 @@ public struct SavedCopies: Sendable {
         /// Made again at its commit but off its branch, with why.
         case offBranch(WorktreeTrash.OffBranch.Reason)
         case failed(String)
+
+        /// It's there again, on its branch or off it.
+        var isBack: Bool {
+            if case .failed = self { false } else { true }
+        }
     }
 
     /// Makes a worktree again from its copy, once it's no longer in the Trash: checks it out
-    /// where it was, then puts its files back. The copy stays.
+    /// where it was, then puts its files back. The copy goes once all of it is back.
     public func restore(_ copy: SavedCopy) -> Restored {
         let store = WorktreeStore(url: folder.deletingLastPathComponent().appendingPathComponent("worktrees.json"))
         return SavedRestore(copies: self, store: store, entries: .git).restore(copy)
@@ -187,6 +192,9 @@ public struct SavedCopies: Sendable {
     // MARK: Folders
 
     static let partial = ".partial"
+
+    /// Where a listed copy is on disk, to show in Finder.
+    public func url(of copy: SavedCopy) -> URL { folder.appendingPathComponent(copy.folder, isDirectory: true) }
 
     /// The folder a copy is in, or nil for a name that would lead anywhere but into the Saved folder.
     func location(_ name: String) -> String? {

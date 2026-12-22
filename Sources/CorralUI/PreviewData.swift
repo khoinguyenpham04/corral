@@ -262,7 +262,7 @@ public enum PreviewData {
                 name: name, title: title, repoName: repo, repoPath: "\(home)/Developer/\(repo)", path: "\(home)/Developer/\(repo)/.claude/worktrees/\(name)",
                 branch: "noah/\(name)", commit: "4f0c2d9", cleanedAt: now.addingTimeInterval(-hours * 3600),
                 plan: SavePlan(files: (0..<files).map { SavePlan.File(path: "src/file-\($0).ts", kind: .changed, bytes: bytes / UInt64(max(files, 1))) }),
-                folder: "\(home)/Library/Application Support/Corral/Saved/\(name)", isInTrash: inTrash
+                folder: name, isInTrash: inTrash
             )
         }
         return [

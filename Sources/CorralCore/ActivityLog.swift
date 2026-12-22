@@ -45,10 +45,6 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
             self.ignored = ignored
             self.copy = copy
         }
-
-        /// Always nil: there are no refs any more. Only here until the panel says how to restore
-        /// a copy instead.
-        public var ref: String? { nil }
     }
 
     public var id: UUID

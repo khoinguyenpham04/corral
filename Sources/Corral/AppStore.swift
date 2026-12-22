@@ -141,6 +141,9 @@ final class AppStore {
             self?.publishDisk()
         }
         worktrees.onReturn = { [weak self] returned in self?.announce(returned) }
+        worktrees.onTrashChange = { [weak self] in
+            if self?.panelVisible == true { self?.refreshSavedCopies() }
+        }
         worktrees.start()
     }
 
@@ -227,10 +230,7 @@ final class AppStore {
     /// Idle worktrees and their sizes, and the disk's free space, on screen when the panel is.
     private func publishDisk() {
         guard panelVisible, !demo else { return }
-        // Most of what runs on a Mac sits in / and can't be in a worktree. Leaving that out keeps
-        // looking for who's in each of a thousand worktrees quick.
-        let placed = processes.filter { $0.cwd.map { $0 != "/" } ?? false }
-        let report = worktrees.report(snapshot: latest, processes: placed, hibernated: model.hibernated) ?? (looked ? DiskReport(worktrees: []) : nil)
+        let report = worktrees.report(snapshot: latest, processes: processes, hibernated: model.hibernated) ?? (looked ? DiskReport(worktrees: []) : nil)
         model.measured(report)
         pruneChoices()
         if volumeCheckedAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
@@ -755,7 +755,7 @@ final class AppStore {
 
     func revealSaved(_ copy: SavedCopy) {
         // Through the model, whose version closes the panel too.
-        model.actions.reveal(copy.folder)
+        model.actions.reveal(SavedCopies.shared.url(of: copy).path)
     }
 
     func deleteSaved(_ copy: SavedCopy) {
@@ -765,7 +765,7 @@ final class AppStore {
             if deleted { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
             show(deleted
                 ? Toast(message: "Deleted the saved copy", detail: copy.label)
-                : Toast(message: "Couldn't delete the saved copy", detail: "It's still in \(Format.path(copy.folder))"))
+                : Toast(message: "Couldn't delete the saved copy", detail: "It's still in \(Format.path(SavedCopies.shared.url(of: copy).path))"))
             refreshSavedCopies()
         }
     }
@@ -795,6 +795,8 @@ final class AppStore {
             refreshSavedCopies()
             publishDisk()
         }
+        // The Trash was emptied since the list was drawn.
+        if quietIfGone, result.failed.contains(where: \.isGone) { return false }
         let back = result.restored + result.offBranch.map(\.worktree) + result.unlinked
         for worktree in back { logBack(label(worktree), repo: worktree.repoName) }
         let names = DiskText.count(back.count, "worktree", "worktrees")
@@ -890,8 +892,7 @@ final class AppStore {
                 ? "\n\nThe hibernated session stays in its agent's history, so you can still resume it there."
                 : "\n\nThe \(sleeping) hibernated sessions stay in their agents' history, so you can still resume them there."
         }
-        let saved = SavedCopies.shared.folder
-        if (try? FileManager.default.contentsOfDirectory(atPath: saved.path))?.contains(where: { !$0.hasPrefix(".") }) == true {
+        if let saved = Uninstaller.savedCopies {
             detail += "\n\nThe files Corral saved from worktrees it cleaned up stay in \(Format.path(saved.path)). Delete that folder yourself once you don't need them."
         }
         guard confirm("Uninstall Corral?", detail: detail, button: "Uninstall") else { return }

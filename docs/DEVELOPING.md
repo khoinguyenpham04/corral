@@ -20,7 +20,7 @@ scripts/build.sh --previews
 build/debug/Corral.app/Contents/MacOS/Corral --demo
 ```
 
-`--test` runs the test suite. `--previews` renders the panel, the README's hero image and the app icon to `build/previews` without launching the app. `--demo` runs the app with sample data, for screenshots.
+`--test` runs the test suite. `--previews` renders the panel, the README's hero image and the app icon to `build/previews` without launching the app. After it, `build/debug/corral-preview --check` checks the Disk tab's logic, `--live <folder>` drives it in a window with real clicks and keys (unlock the screen first), and `--bench` times it. `--demo` runs the app with sample data, for screenshots.
 
 `swift build` and `swift test` work too. The build script exists for machines without Xcode and for sandboxed shells.
 

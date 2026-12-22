@@ -354,11 +354,9 @@ struct SavedCopyTests {
         #expect(!meadow.exists(meadow.path + "/node_modules"))
         #expect(try meadow.refs() == refs)
         #expect(!(try meadow.refs()).contains("corral"))
-        // The copy stays, until it's deleted; and once is enough.
-        #expect(try meadow.copy().id == copy.id)
-        #expect(meadow.copies.restore(copy) == .failed("Something else is at \(meadow.path) now. Its files are still in the copy."))
-        #expect(meadow.copies.delete(copy))
+        // All of it is back, so the copy goes; and once is enough.
         #expect(meadow.saved().isEmpty)
+        #expect(meadow.copies.restore(copy) == .failed("It's back where it was already."))
         #expect(!meadow.copies.delete(copy))
         #expect(try meadow.files(dated: false) == files)
     }
@@ -650,7 +648,6 @@ struct SavedCopyTests {
 
         // Git itself gives up on a changed file of the same size. No answer keeps the worktree.
         try meadow.write("big.bin", "2\n")
-        #expect(try meadow.copies.delete(meadow.copy()))
         #expect(try meadow.clean().kept?.reason == Hold.unchecked.reason)
         #expect(meadow.read("big.bin") == "2\n" && meadow.saved().isEmpty)
     }
@@ -704,8 +701,13 @@ struct SavedCopyTests {
         #expect(try meadow.clean().trashed != nil)
         try meadow.emptyTrash()
         let copy = try meadow.copy()
+        let saved = meadow.copies.url(of: copy).path
         func restored(_ expected: SavedCopies.Restored) throws {
+            // The copy goes each time, so there's another for the next.
+            try FileManager.default.copyItem(atPath: saved, toPath: meadow.root + "/spare")
             #expect(meadow.copies.restore(copy) == expected)
+            #expect(meadow.saved().isEmpty)
+            try FileManager.default.moveItem(atPath: meadow.root + "/spare", toPath: saved)
             #expect(try meadow.inside("rev-parse", "HEAD") == commit)
             #expect(try meadow.inside("status", "--porcelain", "-b") == "## HEAD (no branch)\n?? notes.txt\n")
             #expect(meadow.read("notes.txt") == "notes")
@@ -810,7 +812,10 @@ struct SavedCopyTests {
         let made = try meadow.git("-C", elsewhere, "rev-parse", "HEAD")
         try meadow.emptyTrash()
         #expect(WorktreeCatalog.read(trashed.adminDir + "/locked") == WorktreeTrash.keptReason)
-        #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
+        let copy = try meadow.copy()
+        let saved = meadow.copies.url(of: copy).path
+        try FileManager.default.copyItem(atPath: saved, toPath: meadow.root + "/spare")
+        #expect(meadow.copies.restore(copy) == .onBranch)
         #expect(try !meadow.exists(meadow.worktree().adminDir + "/locked"))
         #expect(meadow.read("notes.txt") == "notes")
         #expect(WorktreeCatalog.read(trashed.adminDir + "/locked") == WorktreeTrash.keptReason)
@@ -819,9 +824,24 @@ struct SavedCopyTests {
 
         // Someone else's entry for a folder that's gone is theirs to clear up.
         try FileManager.default.removeItem(atPath: meadow.path)
-        guard case let .failed(reason) = try meadow.copies.restore(meadow.copy()) else { Issue.record("took over an entry"); return }
+        try FileManager.default.moveItem(atPath: meadow.root + "/spare", toPath: saved)
+        guard case let .failed(reason) = meadow.copies.restore(copy) else { Issue.record("took over an entry"); return }
         #expect(reason.contains("git worktree prune"))
         #expect(!meadow.exists(meadow.path))
+    }
+
+    /// Undo after the Trash was emptied, before Corral noticed: it says so, and the copy is what
+    /// brings the worktree back.
+    @Test func undoAfterTheTrashWasEmptied() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        let trashed = try #require(try meadow.clean().trashed)
+        try FileManager.default.removeItem(atPath: meadow.root + "/.Trash")
+        let failure = try #require(WorktreeTrash.putBack([trashed.id], store: meadow.store).failed.first)
+        #expect(failure.isGone)
+        #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
+        #expect(meadow.read("notes.txt") == "notes")
+        #expect(meadow.saved().isEmpty)
     }
 
     /// Another worktree made and cleaned up at the same path is still in the Trash when the
@@ -843,7 +863,7 @@ struct SavedCopyTests {
         #expect(WorktreeTrash.putBack([second.id], store: meadow.store).restored.count == 1)
         #expect(meadow.read("second.txt") == "second")
         #expect(try meadow.inside("symbolic-ref", "HEAD") == "refs/heads/second\n")
-        #expect(meadow.saved() == [first.folder])
+        #expect(meadow.saved().isEmpty)
     }
 
     /// Two worktrees whose folders have the same name, cleaned up in the same second, each get a
@@ -978,7 +998,6 @@ struct SavedCopyTests {
         try FileManager.default.removeItem(atPath: meadow.root + "/.Trash")
         #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
         #expect(meadow.read("notes.txt") == "notes")
-        #expect(try meadow.copies.delete(meadow.copy()))
         #expect(meadow.copies.deleteEverythingElse().kept == nil)
         #expect(!meadow.exists(meadow.root + "/Corral"))
     }

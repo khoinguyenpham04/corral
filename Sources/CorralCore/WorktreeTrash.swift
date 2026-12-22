@@ -494,6 +494,8 @@ public enum WorktreeTrash {
     public struct Failure: Sendable {
         public var worktree: TrashedWorktree
         public var reason: String
+        /// The Trash was emptied since, so only its saved copy can bring it back.
+        public var isGone: Bool
     }
 
     /// Puts worktrees back where they were, and back on their branches when that's possible.
@@ -507,7 +509,7 @@ public enum WorktreeTrash {
             var result = PutBack()
             for item in store.trashed where ids.contains(item.id) {
                 if let reason = moveBack(item, dotGit: dotGit) {
-                    result.failed.append(Failure(worktree: item, reason: reason))
+                    result.failed.append(Failure(worktree: item, reason: reason, isGone: place(of: item, dotGit: dotGit) == .gone))
                     continue
                 }
                 let outcome = unpark(item, entries, dotGit: dotGit)

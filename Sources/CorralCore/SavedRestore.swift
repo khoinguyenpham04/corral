@@ -29,7 +29,14 @@ struct SavedRestore {
             guard let manifest = copies.manifest(copy.folder), manifest.copy.id == copy.id, let kept = copies.location(copy.folder) else {
                 return .failed(Found.at(copy.path) == .folder ? "It's back where it was already." : "Its copy is no longer in Corral's Saved folder.")
             }
-            return make(manifest, from: kept)
+            let result = make(manifest, from: kept)
+            guard result.isBack else { return result }
+            // On the disk before the copy goes: the worktree may be on another one.
+            let file = open(copy.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard file >= 0 else { return result }
+            defer { close(file) }
+            if fcntl(file, F_FULLFSYNC) == 0 || fsync(file) == 0 { copies.letGo(copy.folder, backAt: copy.path, isOriginal: false) }
+            return result
         }
     }
 

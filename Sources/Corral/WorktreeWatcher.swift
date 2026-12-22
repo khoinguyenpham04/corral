@@ -84,6 +84,8 @@ final class WorktreeWatcher {
     var onChange: () -> Void = {}
     /// Called with worktrees that came back from the Trash some other way than Undo.
     var onReturn: ([WorktreeTrash.Returned]) -> Void = { _ in }
+    /// Called when a worktree left the Trash: put back in Finder, or the Trash was emptied.
+    var onTrashChange: () -> Void = {}
 
     private var isOpen: Bool { Date().timeIntervalSince(reportedAt) < 5 }
     private var isLowPower: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
@@ -245,7 +247,12 @@ final class WorktreeWatcher {
         let store = monitor.store
         Task {
             let (back, trashed) = await Background.run(.utility) { (WorktreeTrash.settle(store: store), store.load()?.trashed) }
-            if let trashed { hasTrashed = !trashed.isEmpty }
+            if let trashed {
+                let paths = Set(trashed.map(\.path))
+                hasTrashed = !paths.isEmpty
+                if paths != trashedPaths { onTrashChange() }
+                trashedPaths = paths
+            }
             guard !back.isEmpty else { return }
             // Put back in Finder: on the list again, and measured.
             for item in back { justTrashed[item.worktree.path] = nil }

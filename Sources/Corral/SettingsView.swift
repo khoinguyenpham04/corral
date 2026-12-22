@@ -172,7 +172,7 @@ struct SettingsView: View {
                         Text("Uninstall Corral")
                     }
                 } footer: {
-                    Text("Moves Corral to the Trash and removes its settings, activity log, `corral` command and login item.")
+                    Text("Moves Corral to the Trash and removes its settings, activity log, `corral` command and login item. Copies of worktrees you cleaned up stay.")
                         .foregroundStyle(.secondary)
                 }
             }
