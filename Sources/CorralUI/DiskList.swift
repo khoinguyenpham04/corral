@@ -108,6 +108,8 @@ public struct DiskList: Sendable, Equatable {
         /// `repo` is set when there are several to tell apart, and `dated` when the list goes by
         /// when each was last edited.
         case row(IdleWorktree, SectionID, repo: String?, dated: Bool)
+        /// Under a row someone opened: why it stays, and what to do about that.
+        case help(IdleWorktree)
         case copy(SavedCopy)
         /// The rest of a section, behind "Show more".
         case more(SectionID, Int, isOpen: Bool)
@@ -116,6 +118,7 @@ public struct DiskList: Sendable, Equatable {
             switch self {
             case let .section(section): "section:" + section.id.name
             case let .row(item, _, _, _): item.id
+            case let .help(item): "help:" + item.id
             case let .copy(copy): "copy:" + copy.id.uuidString
             case let .more(section, _, _): "more:" + section.name
             }
@@ -124,6 +127,8 @@ public struct DiskList: Sendable, Equatable {
         /// The room above a section's name.
         var gap: CGFloat { if case let .section(section) = self { section.gap } else { 0 } }
 
+        var isHelp: Bool { if case .help = self { true } else { false } }
+
         /// Fixed, so the whole list's height is known without laying it out.
         public var height: CGFloat {
             switch self {
@@ -131,6 +136,7 @@ public struct DiskList: Sendable, Equatable {
             // One that's finished has nothing more to say.
             case .row(_, .tier(.finished), nil, false), .row(_, .pending, nil, _), .more: Metrics.singleRow
             case .row, .copy: Metrics.row
+            case let .help(item): DiskHelp.height(item)
             }
         }
     }
@@ -155,7 +161,7 @@ public struct DiskList: Sendable, Equatable {
     public var height: CGFloat { offsets[offsets.count - 1] }
 
     static func isPending(_ item: IdleWorktree) -> Bool {
-        !item.canTrash && item.holds.allSatisfy(\.isSaveable)
+        !item.canTrash && !item.holds.contains(where: \.keepsIt)
     }
 
     static func section(of item: IdleWorktree, now: Date) -> SectionID {
@@ -168,7 +174,7 @@ public struct DiskList: Sendable, Equatable {
     /// order, so a new measurement doesn't slide a row away from under the pointer.
     public init(
         _ report: DiskReport?, copies: [SavedCopy] = [], now: Date, sort: DiskSort = .size, query: String = "",
-        folded: Set<SectionID> = [], uncapped: Set<String> = [], keeping: DiskList? = nil
+        folded: Set<SectionID> = [], uncapped: Set<String> = [], opened: Set<String> = [], keeping: DiskList? = nil
     ) {
         let items = report?.worktrees ?? []
         var pending: [IdleWorktree] = []
@@ -194,7 +200,7 @@ public struct DiskList: Sendable, Equatable {
             if let rank { rows = Self.keepingPlaces(rows, rank) }
             add(id, items: rows, isOpen: !(id.folds && folded.contains(id)))
             // A search has already cut the list short.
-            add(rows.map { Entry.row($0, id, repo: severalRepos ? $0.worktree.repoName : nil, dated: sort == .touched) }, to: id, showsAll: !words.isEmpty, uncapped)
+            add(rows.map { Entry.row($0, id, repo: severalRepos ? $0.worktree.repoName : nil, dated: sort == .touched) }, to: id, showsAll: !words.isEmpty, uncapped, opened)
         }
         let found = words.isEmpty ? copies : copies.filter { Self.matches($0, words) }
         if !found.isEmpty {
@@ -213,11 +219,14 @@ public struct DiskList: Sendable, Equatable {
         entries.append(.section(section))
     }
 
-    private mutating func add(_ rows: [Entry], to id: SectionID, showsAll: Bool, _ uncapped: Set<String>) {
+    private mutating func add(_ rows: [Entry], to id: SectionID, showsAll: Bool, _ uncapped: Set<String>, _ opened: Set<String> = []) {
         guard sections.last?.isOpen == true else { return }
         let shown = showsAll ? rows.count : PanelModel.shown(rows.count, of: Self.cap)
         let isOpen = uncapped.contains(id.name)
-        entries += isOpen ? rows[...] : rows.prefix(shown)
+        for row in isOpen ? rows[...] : rows.prefix(shown) {
+            entries.append(row)
+            if id == .tier(.blocked), opened.contains(row.id), case let .row(item, _, _, _) = row { entries.append(.help(item)) }
+        }
         if shown < rows.count { entries.append(.more(id, rows.count - shown, isOpen: isOpen)) }
     }
 

@@ -40,6 +40,9 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
     /// Whether one of these checkouts is this worktree.
     public func isAmong(_ checkouts: Set<String>) -> Bool { places.contains(where: checkouts.contains) }
 
+    /// Whether a folder is this worktree or in it.
+    public func isAround(_ folder: String) -> Bool { places.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
+
     /// Its entry and the repository's git directory, where its submodules' git directories live.
     var gitDirs: [String] { [adminDir, Paths.parent(Paths.parent(adminDir))] }
 
@@ -202,12 +205,14 @@ public enum WorktreeCatalog {
     }
 }
 
-/// Why Corral won't move a worktree to the Trash.
+/// Something about a worktree to know before it goes to the Trash. Most of them keep it where it is.
 public enum Hold: Codable, Sendable, Hashable {
     case changes(Int)
     case unsavedCommits(Int)
     /// A process is working in it: a shell, an editor's terminal, a server.
     case inUse(String)
+    /// An agent that worked in it is asleep. It can go all the same: what the agent said and did is
+    /// kept elsewhere, and waking it brings the worktree back first.
     case hibernated
     case locked
     case submodules
@@ -223,11 +228,13 @@ public enum Hold: Codable, Sendable, Hashable {
     /// Its changed and new files take more than Corral will copy to save them.
     case tooBigToSave(UInt64)
 
-    /// Uncommitted changes don't keep a worktree: a copy of them is saved right before it moves.
-    /// Everything else does.
-    public var isSaveable: Bool {
-        if case .changes = self { return true }
-        return false
+    /// Whether the worktree has to stay. Uncommitted changes don't keep it: a copy of them is saved
+    /// right before it moves. Neither does a sleeping agent.
+    public var keepsIt: Bool {
+        switch self {
+        case .changes, .hibernated: false
+        default: true
+        }
     }
 
     /// A few words for its row: "7 commits on no branch", "Rebase in progress".
@@ -236,7 +243,7 @@ public enum Hold: Codable, Sendable, Hashable {
         case let .changes(count): count == 1 ? "1 uncommitted file" : "\(count) uncommitted files"
         case let .unsavedCommits(count): count == 1 ? "1 commit on no branch" : "\(count) commits on no branch"
         case let .inUse(name): "In use by \(name)"
-        case .hibernated: "Has a hibernated agent"
+        case .hibernated: "Has a sleeping agent"
         case .locked: "Locked in git"
         case .submodules: "Has submodules"
         case let .busy(operation): operation.prefix(1).uppercased() + operation.dropFirst() + " in progress"
@@ -252,18 +259,58 @@ public enum Hold: Codable, Sendable, Hashable {
     public var reason: String {
         switch self {
         case .changes: "It has uncommitted files."
-        case .unsavedCommits: "Its commits aren’t on any branch. Make a branch for them first."
-        case let .inUse(name): "\(name) is running in it."
-        case .hibernated: "A hibernated agent belongs to it. Wake the agent or remove it from the list first."
-        case .locked: "It’s locked. Run git worktree unlock first."
-        case .submodules: "Its submodules have history or files that git keeps nowhere else."
+        case .unsavedCommits: "No branch has its commits, so they’d be lost with it. Create a branch first."
+        case let .inUse(name): "\(name) is running in it. Quit that first."
+        case .hibernated: "An agent that worked in it is asleep. Waking it brings the worktree back from the Trash."
+        case .locked: "Someone locked it with git worktree lock. Unlock it first."
+        case .submodules: "Its submodules have history or files that git keeps nowhere else. Push those and remove the submodules first."
         case let .busy(operation): "It’s in the middle of a \(operation). Finish or abort that first."
-        case let .nested(path): "Another repository is inside it, at \(Format.path(path))."
+        case let .nested(path): "Another repository is inside it, at \(Format.path(path)). Move that out first."
         case .unchecked: "Git didn’t answer, so Corral can’t tell what’s in it."
-        case .unreadable: "Corral can’t read every folder in it."
+        case .unreadable: "Corral isn’t allowed to read every folder in it, so it can’t tell what would go."
         case .untrackable: "Its disk doesn’t keep file IDs, so Corral couldn’t restore it from the Trash."
         case let .tooBigToSave(bytes):
             "It has \(Format.size(bytes)) of uncommitted files, too much to copy. Commit, ignore or delete them first."
+        }
+    }
+}
+
+/// What Corral can do about something that keeps a worktree where it is.
+public enum WorktreeFix: Sendable, Hashable {
+    /// Gives the commits no branch has one, or one each when they aren't in a line.
+    case branch
+    case unlock
+    /// Asks git again.
+    case check
+
+    public enum Outcome: Sendable, Equatable {
+        /// The branches made, none when there was nothing left to give one.
+        case branched([String])
+        case unlocked
+        case checked
+        case failed(String)
+    }
+
+    /// Does it, off the main thread. `check` has nothing to do here: looking again is the watcher's.
+    public func apply(to worktree: LinkedWorktree) -> Outcome {
+        switch self {
+        case .branch:
+            guard let made = WorktreeGit.branch(worktree) else { return .failed("Git couldn’t do it. Create one in a terminal instead.") }
+            return .branched(made)
+        case .unlock: return WorktreeGit.unlock(worktree) ? .unlocked : .failed("Git couldn’t unlock it. Try git worktree unlock in a terminal.")
+        case .check: return .checked
+        }
+    }
+}
+
+extension Hold {
+    /// What Corral can do about it, if anything.
+    public var fix: WorktreeFix? {
+        switch self {
+        case .unsavedCommits: .branch
+        case .locked: .unlock
+        case .unchecked: .check
+        default: nil
         }
     }
 }
@@ -296,7 +343,7 @@ public enum Landing: Codable, Sendable, Hashable {
 /// Which part of the Disk tab an idle worktree is in.
 public enum Tier: Int, Codable, Sendable, Comparable, CaseIterable {
     /// All its commits are in the default branch, nothing in it is uncommitted but files tools
-    /// leave behind, nobody has touched it for a day, and nothing in it has changed since Corral
+    /// leave behind, no agent is asleep in it, nobody has touched it for a day, and nothing in it has changed since Corral
     /// looked.
     case finished
     /// Corral can move it and save what's in it, but someone may not be done with it.
@@ -319,8 +366,7 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
     public var git: GitState?
     /// Where its commit stands against the default branch. Nil until git has answered.
     public var landing: Landing?
-    /// Why it stays where it is. Empty when moving it to the Trash loses nothing; only
-    /// saveable holds (uncommitted changes) when it loses nothing once they're saved.
+    /// What to know before it goes, and what keeps it where it is.
     public var holds: [Hold]
     /// Its files or its commit changed, or something ran in it, since Corral last looked inside:
     /// what it says about its work may be out of date until it's looked at again.
@@ -337,8 +383,8 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
         self.isStale = isStale
     }
 
-    /// Measured, checked with git, and nothing holds it that saving its changes doesn't settle.
-    public var canTrash: Bool { holds.allSatisfy(\.isSaveable) && usage != nil && git?.answered == true }
+    /// Measured, checked with git, and nothing keeps it.
+    public var canTrash: Bool { !holds.contains(where: \.keepsIt) && usage != nil && git?.answered == true }
 
     /// Uncommitted changes that cleaning it up saves a copy of first; 0 when there are none.
     public var saves: Int { git?.changes ?? 0 }
@@ -353,7 +399,7 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
     /// What isn't in the main branch yet, or else what keeps it where it is: "3 commits not in
     /// main", "Rebase in progress". Nil when it's finished, and while Corral is still looking.
     public func reason(now: Date = Date()) -> String? {
-        if let hold = holds.first(where: { !$0.isSaveable }) { return hold.caption }
+        if let hold = holds.first(where: \.keepsIt) { return hold.caption }
         guard canTrash else { return nil }
         if isStale { return "Changed recently" }
         let files = uncommitted == 1 ? "1 uncommitted file" : "\(uncommitted) uncommitted files"
@@ -365,13 +411,14 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
         case _ where uncommitted > 0: return files
         case .noBase: return "No main branch"
         case nil: return "Not compared with main yet"
+        case _ where holds.contains(.hibernated): return Hold.hibernated.caption
         case .landed, .empty: return tier(now: now) == .finished ? nil : lastTouched.map { "Edited " + Format.ago(now.timeIntervalSince($0)) }
         }
     }
 
     public func tier(now: Date = Date()) -> Tier {
         guard canTrash else { return .blocked }
-        guard !isStale, landing?.isDone == true, git?.work == 0 else { return .unfinished }
+        guard !isStale, landing?.isDone == true, git?.work == 0, !holds.contains(.hibernated) else { return .unfinished }
         if let touched = lastTouched, now.timeIntervalSince(touched) < Tier.quiet { return .unfinished }
         return .finished
     }

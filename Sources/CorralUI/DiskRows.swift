@@ -48,12 +48,14 @@ struct DiskListView: View {
             switch entry {
             case let .section(section): SectionLine(section: section, model: model)
             case let .row(item, section, repo, dated): DiskRow(item: item, section: section, repo: repo, dated: dated, height: entry.height, model: model)
+            case let .help(item): DiskHelp(item: item, choice: focused ? model.choice : nil, height: entry.height, model: model)
             case let .copy(copy): SavedRow(copy: copy, model: model)
             case let .more(section, count, open):
                 ShowMore(count: count, open: open) { withAnimation(Motion.layout) { model.toggleCap(section.name) } }
             }
         }
-        .overlay { if focused { KeyRing(radius: 10).padding(.top, entry.gap).padding(.horizontal, Metrics.gutter) } }
+        // Under an open row the ring is on one of its buttons.
+        .overlay { if focused, !entry.isHelp { KeyRing(radius: 10).padding(.top, entry.gap).padding(.horizontal, Metrics.gutter) } }
         .id(entry.id)
     }
 }
@@ -176,7 +178,8 @@ private struct SectionLine: View {
 
 /// One idle worktree: a checkbox if Corral can move it, its name over its repository, and what
 /// moving it frees over why it isn't finished. With one repository there's no need to name it,
-/// and the reason goes under the name. A click anywhere on the row checks it.
+/// and the reason goes under the name. A click anywhere on the row checks it, or opens one that
+/// can't be moved.
 private struct DiskRow: View {
     @Environment(\.palette) private var palette
     let item: IdleWorktree
@@ -192,11 +195,13 @@ private struct DiskRow: View {
         let checkable = model.isCheckable(section) && !moving
         let checked = checkable && model.isChecked(item, in: section)
         let note = moving ? "Moving…" : note
-        let toggle = { withAnimation(Motion.swap) { model.setChecked([item], !checked) } }
-        Row(height: height, action: checkable ? toggle : nil) { _ in
+        let opens = section == .tier(.blocked)
+        let open = opens && model.opened.contains(item.id)
+        let toggle = { opens ? model.toggleHelp(item) : withAnimation(Motion.swap) { model.setChecked([item], !checked) } }
+        Row(height: height, action: checkable || opens ? toggle : nil) { _ in
             HStack(spacing: 0) {
                 ZStack {
-                    if checkable { CheckMark(on: checked) }
+                    if checkable { CheckMark(on: checked) } else if opens { Chevron(open: open) }
                 }
                 .frame(width: Metrics.textInset, alignment: .leading)
                 if height == Metrics.singleRow {
@@ -222,17 +227,20 @@ private struct DiskRow: View {
             Button("Copy Path") { model.actions.copy(item.worktree.path) }
             if checkable {
                 Divider()
+                ForEach(model.sleepers(in: item)) { record in
+                    Button("Wake “\(record.title)”") { model.actions.wake([record]) }
+                }
                 Button("Move to Trash…") { model.actions.review([item]) }
             }
         }
         .accessibilityElement(children: .ignore)
         .spoken(
             item.worktree.label, [
-                checkable ? (checked ? "checked" : "unchecked") : nil, repo, note, dated ? item.reason(now: model.minute) : nil,
+                checkable ? (checked ? "checked" : "unchecked") : opens ? (open ? "expanded" : "collapsed") : nil, repo, note, dated ? item.reason(now: model.minute) : nil,
                 item.usage.map { Format.size($0.freeable) },
-            ].compactMap { $0 }.joined(separator: ", "), isToggle: checkable
+            ].compactMap { $0 }.joined(separator: ", "), isToggle: checkable || opens
         )
-        .accessibilityAction { if checkable { model.setChecked([item], !checked) } }
+        .accessibilityAction { if checkable || opens { toggle() } }
         .accessibilityActions {
             if checkable { Button("Move to Trash…") { model.actions.review([item]) } }
             Button("Show in Finder") { model.actions.reveal(item.worktree.path) }

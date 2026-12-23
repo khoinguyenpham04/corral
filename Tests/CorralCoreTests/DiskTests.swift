@@ -327,10 +327,12 @@ struct IdleReportTests {
         #expect(holds["nested"] == [.nested("/w/nested/scratch/other")])
         #expect(holds["unanswered"] == [.unchecked])
         #expect(holds["unmeasured"] == [])
-        #expect(report.movable.map(\.worktree.name) == ["clean", "changed", "fresh"])
+        #expect(report.movable.map(\.worktree.name) == ["clean", "changed", "sleeping", "fresh"])
         #expect(report.worktrees.first { $0.worktree.name == "changed" }?.saves == 3)
         // Only those count toward what can be freed.
-        #expect(report.freeable == 1800 << 20)
+        #expect(report.freeable == 2300 << 20)
+        // It can go, once someone says so.
+        #expect(report.worktrees.first { $0.worktree.name == "sleeping" }?.tier(now: Self.now) == .unfinished)
     }
 
     /// A worktree with more changed and new files than Corral will copy stays, while one with a

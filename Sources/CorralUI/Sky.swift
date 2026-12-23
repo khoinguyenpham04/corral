@@ -32,8 +32,10 @@ struct Stage: Equatable, Sendable {
     var sun: CGPoint?
     /// How much bigger everything is than in the header.
     var scale: CGFloat = 1
+    /// Its light gives way to words, and to what's under it.
+    var fades = false
 
-    static let header = Stage(size: CGSize(width: Metrics.panelWidth, height: 118), pixel: 2)
+    static let header = Stage(size: CGSize(width: Metrics.panelWidth, height: 118), pixel: 2, fades: true)
 }
 
 /// A sky. In the panel its clouds drift and its stars twinkle, and one hour gives way to the next
@@ -231,7 +233,7 @@ struct SkyScene {
                 let x = (Float(column) + 0.5) * pixel, y = (Float(row) + 0.5) * pixel
                 let dx = (x - sun.x) / scale, dy = (y - sun.y) / scale
                 let (base, clouds) = Self.light(dx, dy, look)
-                let room = isHeader ? Self.room(x, y, height: height, around: sky.words) : 1
+                let room = stage.fades ? Self.room(x, y, height: height, around: sky.words) : 1
                 light[index] = base * room
                 cloud[index] = clouds * room
                 angle[index] = Self.fan(x / width, y / (height * 1.27)) * 28.3

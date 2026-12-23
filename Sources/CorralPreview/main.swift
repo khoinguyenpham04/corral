@@ -200,6 +200,11 @@ func renderDisk() {
         model.disk = DiskReport(worktrees: [])
         model.folded = []
     }
+    both("stuck") { model in
+        model.folded = [.recent]
+        model.opened = Set(model.list.blocked.map(\.id))
+        model.disk!.worktrees.removeAll { $0.canTrash && $0.worktree.name != "cache-headers" }
+    }
     both("empty-looking") { model in
         model.disk = nil
         model.savedCopies = []
@@ -237,7 +242,7 @@ MainActor.assumeIsolated {
     render("panel-others", scheme: .dark) { model in
         model.expanded = ["shared", "hibernated"]
         model.hibernated = PreviewData.hibernated(now: now)
-        model.toast = Toast(message: "Hibernated 3 agents and freed 1.7 GB", action: .wake([]))
+        model.toast = Toast(message: "Put 3 agents to sleep and freed 1.7 GB", action: .wake([]))
     }
     render("panel-stop-asks", scheme: .dark) { model in
         let leaked = model.leakedServers

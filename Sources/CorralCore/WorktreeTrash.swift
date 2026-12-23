@@ -215,7 +215,7 @@ public enum WorktreeTrash {
     /// `isUnchanged`, its search for other checkouts still counts.
     private static func look(
         at item: IdleWorktree, known: Checked? = nil, isUnchanged: Bool = false, processes: [ProcessRecord] = [], running: [String: String] = [:],
-        hibernated: [HibernationRecord] = [], dotGit: String, entries: Entries
+        dotGit: String, entries: Entries
     ) -> Look {
         var look = Look(item: item)
         var worktree = item.worktree
@@ -271,9 +271,9 @@ public enum WorktreeTrash {
         look.item.git = git
         // What was known about its commits is about the commit it was on.
         if let git, git.head != item.git?.head { look.item.landing = nil }
-        look.item.holds = IdleWorktrees.holds(worktree, usage: usage, git: git, processes: processes, hibernated: hibernated, running: running)
+        look.item.holds = IdleWorktrees.holds(worktree, usage: usage, git: git, processes: processes, hibernated: [], running: running)
         // Uncommitted changes get a copy; anything else keeps it.
-        if let hold = look.item.holds.first(where: { !$0.isSaveable }) {
+        if let hold = look.item.holds.first(where: \.keepsIt) {
             look.problem = hold.reason
         } else if look.contents == nil {
             look.problem = unreadableReason
@@ -291,11 +291,11 @@ public enum WorktreeTrash {
     /// `processes` and `running` are what's running right now. `changed` says whether files in it
     /// changed since `check`, or that nobody was watching.
     public static func clean(
-        _ checked: Checked, processes: [ProcessRecord], running: [String: String], hibernated: [HibernationRecord], changed: Bool,
+        _ checked: Checked, processes: [ProcessRecord], running: [String: String], changed: Bool,
         store: WorktreeStore, copies: SavedCopies = .shared
     ) -> Outcome {
         clean(
-            checked, processes: processes, running: running, hibernated: hibernated, changed: changed, store: store, copies: copies,
+            checked, processes: processes, running: running, changed: changed, store: store, copies: copies,
             dotGit: ".git", entries: .git, readsTrash: canReadTrash(of: checked.item.worktree.path),
             trash: { url in Swift.Result { try finderTrash(url) } }, after: { _ in }
         )
@@ -321,7 +321,7 @@ public enum WorktreeTrash {
     /// `readsTrash` says whether Corral can look inside the Trash. `after` is called after each
     /// step; tests throw from it to stop right there, as a crash would.
     static func clean(
-        _ checked: Checked, processes: [ProcessRecord] = [], running: [String: String] = [:], hibernated: [HibernationRecord] = [], changed: Bool = true,
+        _ checked: Checked, processes: [ProcessRecord] = [], running: [String: String] = [:], changed: Bool = true,
         store: WorktreeStore, copies: SavedCopies, dotGit: String, entries: Entries, readsTrash: Bool = true,
         trash: (URL) -> Swift.Result<URL, any Error>, after: (Step) throws -> Void
     ) rethrows -> Outcome {
@@ -330,7 +330,7 @@ public enum WorktreeTrash {
             if store.trashed.contains(where: { $0.unfinished == true }) { settle(store: store, entries: entries, dotGit: dotGit) }
             let look = look(
                 at: checked.item, known: checked, isUnchanged: !changed, processes: IdleWorktrees.foreign(processes), running: running,
-                hibernated: hibernated, dotGit: dotGit, entries: entries
+                dotGit: dotGit, entries: entries
             )
             let item = look.item
             let worktree = item.worktree

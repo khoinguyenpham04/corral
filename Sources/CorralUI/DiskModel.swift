@@ -111,6 +111,28 @@ extension PanelModel {
         }
     }
 
+    // MARK: Ones that can't be moved
+
+    /// Opens a row to say why its worktree stays and what to do about it, or closes it.
+    func toggleHelp(_ item: IdleWorktree) {
+        withAnimation(Motion.layout) { opened.formSymmetricDifference([item.id]) }
+    }
+
+    func take(_ way: DiskHelp.Way, for item: IdleWorktree) {
+        switch way {
+        case let .fix(fix):
+            guard canAct, !fixing.contains(item.id) else { return }
+            actions.fix(fix, item)
+        case .terminal: actions.openTerminal(item.worktree.path)
+        case let .finder(path): actions.reveal(path)
+        }
+    }
+
+    /// The agents asleep in a worktree.
+    func sleepers(in item: IdleWorktree) -> [HibernationRecord] {
+        hibernated.filter { record in item.worktree.isAround(record.cwd) }
+    }
+
     // MARK: Reviewing
 
     /// "Review", with everything that's checked, in the list's order.
@@ -341,6 +363,21 @@ extension PanelModel {
         case let .section(section):
             guard pressed, isCheckable(section.id) else { return false }
             toggleAll(section)
+        case let .row(item, .tier(.blocked), _, _):
+            let open = opened.contains(item.id)
+            guard pressed || key == .right && !open || key == .left && open else { return false }
+            toggleHelp(item)
+        case let .help(item):
+            let ways = DiskHelp.ways(item, canAct: canAct)
+            switch key {
+            case .left where choice == 0:
+                cursor = item.id
+                toggleHelp(item)
+            case .left: choice -= 1
+            case .right: choice = min(choice + 1, ways.count - 1)
+            case .space, .enter: take(ways[min(choice, ways.count - 1)], for: item)
+            default: return false
+            }
         case let .row(item, section, _, _):
             guard pressed, isCheckable(section) else { return false }
             setChecked([item], !isChecked(item, in: section))

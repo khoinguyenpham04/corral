@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- **Clicking the menu bar icon again closes the panel.** Letting go of the mouse used to open it right back up.
+- **Worktrees that can't be moved say what to do.** Click one to see why it stays, with buttons for it: create a branch for commits that have none, unlock it, or open it in Terminal or Finder.
+- **Agents sleep instead of hibernating.** It's the same thing with a plainer name: a sleeping agent uses no memory, and Wake carries on where it left off. In a terminal it's `corral sleep`; `corral hibernate` still works.
+- **A sleeping agent no longer keeps its worktree from the Trash.** Such a worktree is Unfinished, so nothing moves until you select it. Wake the agent later, and Corral brings the worktree back first.
+- **Settings opens in the middle of the screen you're on,** in front of everything else, under a sky of its own.
+
 ## 0.5.0
 
 A simpler panel under a sky of its own, and a way to move many worktrees to the Trash at once: see what's in them first, and get any of them back.

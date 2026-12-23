@@ -15,7 +15,7 @@ struct WorktreeRow: View {
         "wt:\(checkout.id):" + groups.map(\.id).sorted().joined(separator: ",")
     }
 
-    /// What "Stop Everything" would stop, or hibernate where it can. The rest is busy, or another
+    /// What "Stop Everything" would stop, or put to sleep where it can. The rest is busy, or another
     /// app's to stop.
     private var stoppable: [ProcessGroup] {
         checkout.groups.filter { !model.stopping.contains($0.id) && (model.policy(for: $0) == .stop || model.canHibernate($0)) }
@@ -84,7 +84,7 @@ struct WorktreeRow: View {
                             model.actions.stop(leaked)
                         }
                     } else if !idle.isEmpty {
-                        MoonButton(count: idle.count, help: "Hibernate \(Format.names(idle.map { "“\($0.displayTitle)”" }, limit: 2))") {
+                        MoonButton(count: idle.count, help: "Put \(Format.names(idle.map { "“\($0.displayTitle)”" }, limit: 2)) to sleep. That frees \(idle.count == 1 ? "its" : "their") memory, and Wake carries on from there.") {
                             model.actions.hibernate(idle)
                         }
                     }
@@ -109,7 +109,7 @@ struct WorktreeRow: View {
     private func state(leaked: Bool, open: Bool) -> (text: String, color: Color)? {
         let busy = checkout.groups.filter { model.stopping.contains($0.id) }
         if !busy.isEmpty {
-            return (busy.contains { $0.agent != nil && model.policy(for: $0) == .hibernate } ? "Hibernating…" : "Stopping…", palette.text2)
+            return (busy.contains { $0.agent != nil && model.policy(for: $0) == .hibernate } ? "Going to sleep…" : "Stopping…", palette.text2)
         }
         if leaked { return ("Leaked server", palette.coral) }
         if !open, checkout.agents.contains(where: { $0.agent?.state == .waiting }) { return ("Needs you", palette.mango) }
@@ -135,7 +135,7 @@ struct WorktreeRow: View {
         let left = checkout.groups.count - groups.count
         var lines: [String] = []
         if !stops.isEmpty { lines.append("Stops \(Format.names(stops.map(\.displayTitle), limit: 6))") }
-        if !hibernates.isEmpty { lines.append("Hibernates \(Format.names(hibernates.map { "“\($0.displayTitle)”" }, limit: 6))") }
+        if !hibernates.isEmpty { lines.append("Puts \(Format.names(hibernates.map { "“\($0.displayTitle)”" }, limit: 6)) to sleep") }
         if left > 0 { lines.append("Leaves \(DiskText.count(left, "thing", "things")) that \(left == 1 ? "is" : "are") working or that another app runs") }
         return lines.joined(separator: "\n")
     }
@@ -232,7 +232,7 @@ struct GroupItem: View {
                 Button("Open localhost:" + String(port)) { model.actions.open("http://localhost:\(port)") }
             }
             if model.canAct, model.canHibernate(group) {
-                Button("Hibernate") { model.actions.hibernate([group]) }
+                Button("Put to sleep") { model.actions.hibernate([group]) }
             }
             if model.canAct, policy == .stop {
                 Button(model.armed == group.id ? "Stop it now" : "Stop…") {
@@ -249,7 +249,7 @@ struct GroupItem: View {
 
     @ViewBuilder private func status(_ policy: StopPolicy, busy: Bool) -> some View {
         if busy {
-            Text(policy == .hibernate ? "Hibernating…" : "Stopping…")
+            Text(policy == .hibernate ? "Going to sleep…" : "Stopping…")
         } else if let agent = group.agent {
             switch agent.state {
             case .working:
@@ -274,7 +274,7 @@ struct GroupItem: View {
         switch policy {
         case .hibernate:
             if model.canAct, model.canHibernate(group), hovering || model.isIdle(group) {
-                IconButton(symbol: "moon.fill", help: "Hibernate it. It stops, and you can wake it later.", filled: true, tint: palette.moon) { model.actions.hibernate([group]) }
+                IconButton(symbol: "moon.fill", help: "Put it to sleep. That frees its memory, and Wake carries on from there.", filled: true, tint: palette.moon) { model.actions.hibernate([group]) }
             }
         case .stop:
             if model.canAct, hovering || model.armed == group.id {
@@ -296,7 +296,7 @@ struct GroupItem: View {
         var lines = [group.displayTitle]
         if let agent = group.agent {
             lines.append("\(agent.harness.displayName) in \(agent.host.name)")
-            if agent.state == .working, policy == .hibernate { lines.append("Corral doesn’t hibernate an agent while it’s working.") }
+            if agent.state == .working, policy == .hibernate { lines.append("Corral doesn’t put an agent to sleep while it’s working.") }
         } else {
             lines.append("Started " + Format.ago(model.now.timeIntervalSince(group.startedAt)))
         }

@@ -16,22 +16,53 @@ final class SettingsWindowController {
         self.uninstall = uninstall
     }
 
+    /// Opens in the middle of the screen the pointer is on, which is where Corral was just used.
+    /// One that's open already comes to the front where it is.
     func show() {
-        if window == nil {
-            // The window is as tall as what's in it, so nothing scrolls unless the screen is short.
-            let tallest = (NSScreen.main?.visibleFrame.height ?? 800) - 40
-            let view = SettingsView(settings: model.settings, model: model, updates: updates, uninstall: uninstall).frame(maxHeight: tallest)
-            let controller = NSHostingController(rootView: view)
-            controller.sizingOptions = .preferredContentSize
-            let window = NSWindow(contentViewController: controller)
-            window.title = "Corral Settings"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            self.window = window
-        }
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let window = self.window ?? make(for: screen)
+        self.window = window
+        if !window.isVisible || window.screen != screen { place(window, on: screen) }
         NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+        // An app without a Dock icon isn't always given the front when it asks.
+        window.orderFrontRegardless()
+    }
+
+    private func make(for screen: NSScreen) -> NSWindow {
+        // The window is as tall as what's in it, so nothing scrolls unless the screen is short.
+        let view = SettingsView(settings: model.settings, model: model, updates: updates, uninstall: uninstall)
+            .frame(maxHeight: screen.visibleFrame.height - 40)
+        let controller = NSHostingController(rootView: view)
+        controller.sizingOptions = .preferredContentSize
+        // The banner starts at the very top, behind the title bar.
+        controller.safeAreaRegions = []
+        let window = NSWindow(contentViewController: controller)
+        window.title = "Corral Settings"
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        // The sky goes up behind it, and says whose settings these are.
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        // On the desktop you're on, not the one it was last open on.
+        window.collectionBehavior = .moveToActiveSpace
+        return window
+    }
+
+    /// In the middle, a little above halfway up. Its size comes first: until it's laid out the
+    /// window is a dot, and the middle of a dot is nowhere near the middle of the window.
+    private func place(_ window: NSWindow, on screen: NSScreen) {
+        if let view = window.contentViewController?.view {
+            // Twice: how tall it is depends on how wide it is, which it only knows after the first.
+            for _ in 0..<2 {
+                view.layoutSubtreeIfNeeded()
+                window.setContentSize(view.fittingSize)
+            }
+        }
+        let room = screen.visibleFrame, size = window.frame.size
+        window.setFrameOrigin(NSPoint(x: (room.midX - size.width / 2).rounded(), y: (room.minY + (room.height - size.height) * 0.55).rounded()))
     }
 }
 
@@ -49,12 +80,19 @@ struct SettingsView: View {
     @State private var isChecking = false
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            form.fixedSize(horizontal: false, vertical: true)
-            form
+        VStack(spacing: 0) {
+            SettingsBanner(width: Self.width)
+            ViewThatFits(in: .vertical) {
+                form.fixedSize(horizontal: false, vertical: true)
+                form
+            }
+            // The space a form leaves above its first group: the banner has its own.
+            .padding(.top, -12)
         }
-        .frame(width: 460)
+        .frame(width: Self.width)
     }
+
+    private static let width: CGFloat = 460
 
     private var form: some View {
         Form {
@@ -70,20 +108,23 @@ struct SettingsView: View {
                 commandLineTool
                 Toggle("Read-only", isOn: $settings.readOnly)
                     .disabled(settings.readOnlyIsManaged)
-                    .help("Corral never stops, hibernates or moves anything." + (settings.readOnlyIsManaged ? " Your organization turned this on." : ""))
+                    .help("Corral never stops or moves anything." + (settings.readOnlyIsManaged ? " Your organization turned this on." : ""))
             }
 
-            Section("Agents") {
-                Picker("Suggest hibernating", selection: $settings.idleMinutes) {
+            Section {
+                Picker("Suggest sleep", selection: $settings.idleMinutes) {
                     ForEach(options([15, 30, 60, 120, 240], settings.idleMinutes), id: \.self) { Text("After \(Self.duration(minutes: $0)) idle").tag($0) }
                 }
-                .help("Hibernating stops an agent and frees its memory. Waking it picks up where it left off.")
-                Picker("Hibernate automatically", selection: hibernateAfter) {
+                Picker("Sleep automatically", selection: hibernateAfter) {
                     ForEach(hibernateChoices, id: \.self) { Text($0 == 0 ? "Never" : "After \(Self.duration(minutes: $0 * 60)) idle").tag($0) }
                 }
                 .disabled(settings.readOnly || hibernateChoices.count == 1)
                 .help("Agents that are working or need you are left alone")
-                Toggle("Hibernate Claude Desktop sessions", isOn: $settings.hibernateDesktopSessions)
+                Toggle("Include Claude Desktop sessions", isOn: $settings.hibernateDesktopSessions)
+            } header: {
+                Text("Agents")
+            } footer: {
+                Text("A sleeping agent uses no memory. Wake it, and it carries on where it left off.")
             }
 
             Section("Notifications") {
@@ -97,7 +138,7 @@ struct SettingsView: View {
 
             // Further below the last group than its own rows are, though it has no name.
             Section(header: Color.clear.frame(height: 1).accessibilityHidden(true)) {
-                update
+                LabeledContent("Version \(UpdateCheck.currentVersion)") { update }
                 Toggle("Check for updates daily", isOn: $settings.checkForUpdates)
                     .disabled(settings.isManaged("checkForUpdates"))
                     .help("Corral asks GitHub for new releases, without an account")
@@ -143,26 +184,24 @@ struct SettingsView: View {
                 }
             }
         }
-        .help("Corral in a terminal. Try corral ls or corral hibernate.")
+        .help("Corral in a terminal. Try corral ls or corral sleep.")
         if let commandError { Text(commandError).foregroundStyle(.red) }
     }
 
     private var update: some View {
-        LabeledContent("Version \(UpdateCheck.currentVersion)") {
-            HStack(spacing: 8) {
-                if let updateStatus, model.update == nil { Text(updateStatus.message).help(updateStatus.detail ?? "") }
-                if let update = model.update {
-                    Button(model.installing ? "Installing…" : "Install \(update.version)") { model.actions.installUpdate(update) }.disabled(model.installing)
-                } else {
-                    Button("Check for Updates") {
-                        isChecking = true
-                        Task {
-                            updateStatus = await updates.check()
-                            isChecking = false
-                        }
+        HStack(spacing: 8) {
+            if let updateStatus, model.update == nil { Text(updateStatus.message).help(updateStatus.detail ?? "") }
+            if let update = model.update {
+                Button(model.installing ? "Installing…" : "Install \(update.version)") { model.actions.installUpdate(update) }.disabled(model.installing)
+            } else {
+                Button("Check for Updates") {
+                    isChecking = true
+                    Task {
+                        updateStatus = await updates.check()
+                        isChecking = false
                     }
-                    .disabled(isChecking)
                 }
+                .disabled(isChecking)
             }
         }
     }

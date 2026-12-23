@@ -98,6 +98,7 @@ final class AppStore {
         actions.restore = { [weak self] copy in self?.restore(copy) }
         actions.revealSaved = { [weak self] copy in self?.revealSaved(copy) }
         actions.deleteSaved = { [weak self] copy in self?.deleteSaved(copy) }
+        actions.fix = { [weak self] fix, item in self?.apply(fix, to: item) }
         actions.reveal = { path in NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
         actions.openTerminal = { [weak self] path in self?.resumer.openTerminal(at: path, preferred: self?.settings.resumeTerminal ?? "auto") }
         actions.copy = { [weak self] text in
@@ -261,7 +262,7 @@ final class AppStore {
         guard !targets.isEmpty else { return }
         if demo {
             let freed = targets.reduce(0) { $0 + $1.memory }
-            show(Toast(message: "Hibernated \(Self.agents(targets.count)) and freed \(Format.bytes(freed))"))
+            show(Toast(message: "Put \(Self.agents(targets.count)) to sleep and freed \(Format.bytes(freed))"))
             return
         }
         Task {
@@ -272,7 +273,7 @@ final class AppStore {
                 if !result.records.isEmpty {
                     Notifier.shared.post(
                         id: "auto-hibernate",
-                        title: "Hibernated \(Self.agents(result.records.count)) and freed \(Format.bytes(result.freed))",
+                        title: "Put \(Self.agents(result.records.count)) to sleep and freed \(Format.bytes(result.freed))",
                         body: Format.names(result.records.map(\.title), limit: 3),
                         offerHibernate: false
                     )
@@ -287,7 +288,7 @@ final class AppStore {
     }
 
     /// Looks again right before stopping anything, so an agent that started working since the
-    /// last sample is left alone. Meanwhile its row says "Hibernating…" and can't be clicked again.
+    /// last sample is left alone. Meanwhile its row says "Going to sleep…" and can't be clicked again.
     private func hibernateNow(_ targets: [ProcessGroup], source: ActivityEntry.Source) async -> HibernateResult {
         guard !targets.isEmpty else { return HibernateResult() }
         let ids = Set(targets.map(\.id))
@@ -307,13 +308,13 @@ final class AppStore {
         )
     }
 
-    /// "Hibernated 3 agents and freed 2.1 GB", with Undo, and what didn't stop if anything didn't.
+    /// "Put 3 agents to sleep and freed 2.1 GB", with Undo, and what didn't stop if anything didn't.
     private func toast(for result: HibernateResult) -> Toast? {
         let records = result.records
-        guard !records.isEmpty else { return result.problem.map { Toast(message: "Nothing was hibernated", detail: $0) } }
+        guard !records.isEmpty else { return result.problem.map { Toast(message: "No agent went to sleep", detail: $0) } }
         let message = result.failed.isEmpty
-            ? "Hibernated \(Self.agents(records.count)) and freed \(Format.bytes(result.freed))"
-            : "Hibernated \(records.count) of \(Self.agents(records.count + result.failed.count))"
+            ? "Put \(Self.agents(records.count)) to sleep and freed \(Format.bytes(result.freed))"
+            : "Put \(records.count) of \(Self.agents(records.count + result.failed.count)) to sleep"
         return Toast(message: message, detail: result.problem, action: .wake(records.map(\.id)))
     }
 
@@ -364,11 +365,11 @@ final class AppStore {
         if records.isEmpty {
             message = "Stopped \(servers) and freed \(freed)"
         } else if stopped.isEmpty {
-            message = "Hibernated \(agents) and freed \(freed)"
+            message = "Put \(agents) to sleep and freed \(freed)"
         } else {
             // Both are too much for one line.
             message = "Freed \(freed)"
-            details.insert("Stopped \(servers) and hibernated \(agents).", at: 0)
+            details.insert("Stopped \(servers) and put \(agents) to sleep.", at: 0)
         }
         return Toast(message: message, detail: details.isEmpty ? nil : details.joined(separator: " "), action: records.isEmpty ? nil : .wake(records.map(\.id)))
     }
@@ -379,12 +380,22 @@ final class AppStore {
     }
 
     private func wakeNow(_ records: [HibernationRecord]) async {
+        var lost: [HibernationRecord] = []
+        for record in demo ? [] : records where !FileManager.default.fileExists(atPath: record.cwd) {
+            // Its worktree was moved to the Trash while it slept: that comes back first.
+            if let copy = await worktrees.savedCopies().first(where: { record.cwd == $0.path || record.cwd.hasPrefix($0.path + "/") }) {
+                // What went wrong is on screen already.
+                guard await bringBack(copy) else { return }
+            } else if case .command = record.resume {
+                lost.append(record)
+            }
+        }
         // A tab is free to type into when nothing but its shell is running on its tty.
         let table = demo ? [] : await engine.processTable()
         let busy = Set(table.filter { $0.tty?.isEmpty == false && Classifier.classify($0) != .shell }.compactMap(\.tty))
         var copied = false
-        var failed: [HibernationRecord] = []
-        for record in records {
+        var failed = lost
+        for record in records where !lost.contains(record) {
             switch resumer.resume(record, preferred: settings.resumeTerminal, ttyIsBusy: { tty in busy.contains(tty) }) {
             case .copied: copied = true
             case .failed: failed.append(record)
@@ -403,7 +414,7 @@ final class AppStore {
         if !failed.isEmpty {
             show(Toast(
                 message: "Couldn’t wake \(Format.names(failed.map { "“\($0.title)”" }, limit: 1))",
-                detail: "\(failed.count == 1 ? "It’s" : "They’re") still under Hibernated agents."
+                detail: failed == lost ? "The folder it worked in is gone." : "\(failed.count == 1 ? "It’s" : "They’re") still under Sleeping agents."
             ))
         } else if copied {
             show(Toast(message: "Copied the command. Paste it in a terminal."))
@@ -415,7 +426,7 @@ final class AppStore {
         }
     }
 
-    /// Takes sessions off the Hibernated list, with Undo. Their agents still have them.
+    /// Takes sessions off the Sleeping agents list, with Undo. Their agents still have them.
     func forget(_ records: [HibernationRecord]) {
         guard !records.isEmpty else { return }
         if demo {
@@ -466,6 +477,21 @@ final class AppStore {
         }
     }
 
+    /// Does something about what keeps a worktree where it is, then looks at it again, so its row
+    /// says what's true now.
+    private func apply(_ fix: WorktreeFix, to item: IdleWorktree) {
+        guard !refuseIfReadOnly("Nothing was changed"), !model.fixing.contains(item.id) else { return }
+        model.fixing.insert(item.id)
+        Task {
+            let worktree = item.worktree
+            let outcome = demo ? PreviewData.outcome(of: fix, worktree) : await Task.detached(priority: .userInitiated) { fix.apply(to: worktree) }.value
+            if demo { withAnimation(Motion.layout) { model.disk = model.disk.map { PreviewData.fixed($0, item) } } } else { worktrees.look(at: worktree.path) }
+            model.fixing.remove(item.id)
+            let (message, detail) = DiskText.result(outcome, for: worktree)
+            show(Toast(message: message, detail: detail), notifyIfHidden: false)
+        }
+    }
+
     private func refreshSavedCopies() {
         guard !demo else { return }
         Task {
@@ -482,7 +508,7 @@ final class AppStore {
         let targets = items.filter { $0.canTrash && !model.trashing.contains($0.id) }
         guard !targets.isEmpty else {
             guard let first = items.first else { return }
-            show(Toast(message: "“\(first.worktree.label)” can’t be moved", detail: first.holds.first { !$0.isSaveable }?.reason), notifyIfHidden: false)
+            show(Toast(message: "“\(first.worktree.label)” can’t be moved", detail: first.holds.first(where: \.keepsIt)?.reason), notifyIfHidden: false)
             return
         }
         model.open(CleanUpReview(rows: targets.map { CleanUpReview.Row(item: $0) }))
@@ -521,9 +547,9 @@ final class AppStore {
         if let problem = found.problem { return .stays(problem) }
         let item = found.item
         let holds = IdleWorktrees.holds(
-            item.worktree, usage: item.usage, git: item.git, processes: IdleWorktrees.foreign(processes), hibernated: model.hibernated, running: Self.running(latest)
+            item.worktree, usage: item.usage, git: item.git, processes: IdleWorktrees.foreign(processes), hibernated: [], running: Self.running(latest)
         )
-        if let hold = holds.first(where: { !$0.isSaveable }) { return .stays(hold.reason) }
+        if let hold = holds.first(where: \.keepsIt) { return .stays(hold.reason) }
         return .ready(found.plan)
     }
 
@@ -618,7 +644,7 @@ final class AppStore {
         guard let check else { return .kept(.init(worktree: item, reason: "Corral hasn’t looked inside it.")) }
         let engine = self.engine
         var outcome = WorktreeTrash.Outcome.kept(.init(worktree: item, reason: "Corral couldn’t move it."))
-        _ = await worktrees.cleanUp([check], hibernated: store.all()) {
+        _ = await worktrees.cleanUp([check]) {
             // What runs where right now, by the same reckoning as the list's.
             let snapshot = await engine.snapshot()
             return (await engine.processTable(), Self.running(snapshot))
@@ -659,26 +685,34 @@ final class AppStore {
     /// Puts a cleaned-up worktree back out of the Trash while it's there, and makes it again from
     /// its copy after that.
     func restore(_ copy: SavedCopy) {
-        guard !refuseIfReadOnly("Nothing was restored"), !model.restoring.contains(copy.id) else { return }
-        Task {
-            if copy.isInTrash, await putBack([copy.id], quietIfGone: true) { return }
-            withAnimation(Motion.swap) { _ = model.restoring.insert(copy.id) }
-            let result = demo ? .onBranch : await worktrees.restore(copy)
-            model.restoring.remove(copy.id)
-            switch result {
-            case let .failed(reason):
-                show(Toast(message: "Couldn’t restore “\(copy.label)”", detail: reason))
-            case .onBranch:
-                logBack(copy.label, repo: copy.repoName)
-                show(Toast(message: "Restored “\(copy.label)”"))
-            case let .offBranch(reason):
-                logBack(copy.label, repo: copy.repoName)
-                show(Toast(message: "Restored “\(copy.label)”", detail: reason.note(branch: copy.branch)))
-            }
+        Task { await bringBack(copy) }
+    }
+
+    /// Whether its folder is there again. Either way a toast says how it went.
+    @discardableResult
+    private func bringBack(_ copy: SavedCopy) async -> Bool {
+        guard !refuseIfReadOnly("Nothing was restored"), !model.restoring.contains(copy.id) else { return false }
+        if copy.isInTrash, await putBack([copy.id], quietIfGone: true) { return demo || FileManager.default.fileExists(atPath: copy.path) }
+        withAnimation(Motion.swap) { _ = model.restoring.insert(copy.id) }
+        let result = demo ? .onBranch : await worktrees.restore(copy)
+        model.restoring.remove(copy.id)
+        defer {
             if demo { withAnimation(Motion.layout) { model.savedCopies.removeAll { $0.id == copy.id } } }
             refreshSavedCopies()
             publishDisk()
         }
+        switch result {
+        case let .failed(reason):
+            show(Toast(message: "Couldn’t restore “\(copy.label)”", detail: reason))
+            return false
+        case .onBranch:
+            logBack(copy.label, repo: copy.repoName)
+            show(Toast(message: "Restored “\(copy.label)”"))
+        case let .offBranch(reason):
+            logBack(copy.label, repo: copy.repoName)
+            show(Toast(message: "Restored “\(copy.label)”", detail: reason.note(branch: copy.branch)))
+        }
+        return true
     }
 
     private func logBack(_ label: String, repo: String) {
@@ -816,7 +850,7 @@ final class AppStore {
     func uninstall() {
         guard !demo else { return }
         var detail = "Corral moves to the Trash. Its settings, activity log and corral command are deleted."
-        if !model.hibernated.isEmpty { detail += "\n\nHibernated agents keep their history, so you can still resume them." }
+        if !model.hibernated.isEmpty { detail += "\n\nSleeping agents keep their history, so you can still resume them." }
         if let saved = Uninstaller.savedCopies { detail += "\n\nFiles saved from deleted worktrees stay in \(Format.path(saved.path))." }
         guard confirm("Uninstall Corral?", detail: detail, button: "Uninstall") else { return }
         var leftovers = Uninstaller.removeData()

@@ -43,7 +43,7 @@ The panel is 384 points wide, and everything in it starts and ends on a few line
 
 - **Text.** A row says what it is, where it belongs and how much it uses. Anything more goes in a tooltip. Each thing has one name everywhere, in the app and in `corral`: a worktree is Finished, Unfinished or Can't be moved, it's moved to the Trash, and it's restored from Recently deleted.
 - **Colour has a meaning.** Orange (`ember`) is what you can do, red (`coral`) is what can't be undone or was left running, yellow (`mango`) is what needs you, and blue (`moon`) is what can sleep. Inside an open row, an icon has the colour of its kind: yellow for servers, purple for builds, red for leaks. An orange star is an agent at work. Everything else is black, white or grey.
-- **One sky.** `Sky.swift` draws the range behind the header, and its hour says what the panel is about: sunset over Memory, red when memory is short, dusk when nothing runs, night over Disk and over agents that were just hibernated, dawn while worktrees move to the Trash. The main button has the sunset's colours, the bright ones only past its words. The README's picture and the installer show the same place, larger. There's no other decoration.
+- **One sky.** `Sky.swift` draws the range behind the header, and its hour says what the panel is about: sunset over Memory, red when memory is short, dusk when nothing runs, night over Disk and over agents that were just put to sleep, dawn while worktrees move to the Trash. The main button has the sunset's colours, the bright ones only past its words. The README's picture and the installer show the same place, larger. There's no other decoration.
 - **Pixels.** A sky has nine flat colours. Between two of them, pixels take turns in an 8 × 8 pattern, and that's also how one hour gives way to the next. A pixel is 2 points.
 - **Words come first.** The light sinks around the words in the header, and `--check` fails if a letter there or on the main button has less than 4.5:1 contrast with what's behind it, at any hour, in dark or light. With Increase Contrast on, there's no sky.
 - **It costs next to nothing.** The sky moves 12 times a second in a layer of its own, for about 1% of one core or less, and only while the panel is open. In SwiftUI it took a whole core, because every frame drew the panel again. It stands still with Reduce Motion or Low Power Mode on.
@@ -66,14 +66,14 @@ Corral reads the process table with `sysctl` and `libproc`, the same calls Activ
 - **Finding worktrees.** Corral reads each repository's `.git/worktrees`, for the repositories something has run in and those behind the folders agents keep worktrees in. One FSEvents stream covers the worktrees, those entries and the branches. A stream can start and still hear nothing, so Corral also writes to a folder of its own and expects to hear about it. Until it does, no worktree counts as Finished.
 - **Finished.** A worktree is Finished when all of these hold: its commits are in the default branch (by ancestry, or because merging them would change nothing, which catches squash merges); git lists no change but files in `WorktreeGit.isLeftover`; nothing in it was edited for a day; and nothing changed since Corral last asked git. `IdleWorktree.tier` decides, for the app and the CLI.
 - **Moving to the Trash.** `WorktreeTrash.clean` does one worktree at a time: ask git again, copy what git doesn't have to `~/Library/Application Support/Corral/Saved`, write down the move in `worktrees.json`, lock and rename its git entry, move the folder to the Trash, then look once more for anything written meanwhile. If macOS won't let Corral look in the Trash, it looks right before the move as well. A crash after any step leaves something `settle` finishes or undoes, and `SavedCopyTests` stops after each one. Copies are APFS clones, which take no space until the Trash is emptied.
-- **Hibernate.** Saves how to resume, then sends SIGTERM to an idle agent's process group, and SIGKILL after 3 seconds if it's still running. Every PID is re-checked against its start time first. Agents that are working are never stopped. Records live in `~/Library/Application Support/Corral/hibernated.json`, shared with the CLI.
+- **Sleep.** The code calls it hibernating, from before it had a word people know. Saves how to resume, then sends SIGTERM to an idle agent's process group, and SIGKILL after 3 seconds if it's still running. Every PID is re-checked against its start time first. Agents that are working are never stopped. Records live in `~/Library/Application Support/Corral/hibernated.json`, shared with the CLI. A sleeping agent doesn't keep its worktree from the Trash: Wake restores the worktree first when its folder is gone.
 - **Stop.** The same signals, for servers and builds. `StopPolicy` decides what may be stopped, and the app and the CLI both follow it. Each action is appended to `activity.jsonl` in the same folder, with command lines masked for secrets.
 - **Updates.** Once a day, `git ls-remote --tags` against the repository, with prompts turned off so git never asks for anything. It never runs `/usr/bin/git`, which offers to install the developer tools on Macs without them.
 - **Battery.** Samples every 2 s while the panel is open and every 10 s otherwise.
 
 ## Harnesses
 
-| Harness | Detected | Title and idle time from | Hibernate and Wake |
+| Harness | Detected | Title and idle time from | Sleep and Wake |
 | --- | --- | --- | --- |
 | Claude Code (terminal) | `claude` | `~/.claude/sessions/<pid>.json` | `claude --resume <id>` in the original iTerm/Terminal tab, or a new window |
 | Claude Desktop | its CLI sessions | same registry | stops the session's CLI; it resumes, with its history, on your next message |
@@ -99,6 +99,6 @@ Builds are ad-hoc signed. To sign with a Developer ID instead, set `CORRAL_SIGN_
 
 A configuration profile can set these keys in the `io.github.khoinguyenpham04.corral` domain. Anything a profile sets can't be changed in Settings.
 
-- `readOnly` (Boolean): show memory, never stop or hibernate anything.
+- `readOnly` (Boolean): show memory, never stop or move anything.
 - `checkForUpdates` (Boolean): the daily update check.
 - `autoHibernate` (Boolean) and `autoHibernateHours` (Integer).

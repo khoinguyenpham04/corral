@@ -58,7 +58,7 @@ struct FooterView: View {
     }
 }
 
-/// Stop the leaked servers, in two clicks, and hibernate the idle agents, in one, with Undo.
+/// Stop the leaked servers, in two clicks, and put the idle agents to sleep, in one, with Undo.
 struct MemoryControls: View {
     let model: PanelModel
 
@@ -68,6 +68,7 @@ struct MemoryControls: View {
         if model.canAct {
             // The moon goes first when both don't fit on the line, and then what each frees.
             ViewThatFits(in: .horizontal) {
+                buttons(leaked, idle, sized: true, moon: true, named: true)
                 buttons(leaked, idle, sized: true, moon: true)
                 buttons(leaked, idle, sized: true, moon: false)
                 buttons(leaked, idle, sized: false, moon: true)
@@ -79,7 +80,7 @@ struct MemoryControls: View {
         }
     }
 
-    private func buttons(_ leaked: [ProcessGroup], _ idle: [ProcessGroup], sized: Bool, moon: Bool) -> some View {
+    private func buttons(_ leaked: [ProcessGroup], _ idle: [ProcessGroup], sized: Bool, moon: Bool, named: Bool = false) -> some View {
         ButtonRow(isFooter: true) {
             if !leaked.isEmpty {
                 let it = leaked.count == 1 ? "it" : "them"
@@ -99,10 +100,10 @@ struct MemoryControls: View {
             }
             if !idle.isEmpty {
                 Button { model.actions.hibernate(idle) } label: {
-                    CapsuleLabel(symbol: moon ? "moon.fill" : nil, title: "Hibernate \(idle.count) idle", amount: sized ? Format.bytes(idle.reduce(0) { $0 + $1.memory }) : nil)
+                    CapsuleLabel(symbol: moon ? "moon.fill" : nil, title: named ? "Put \(DiskText.count(idle.count, "agent", "agents")) to sleep" : "Put \(idle.count) to sleep", amount: sized ? Format.bytes(idle.reduce(0) { $0 + $1.memory }) : nil)
                 }
                 .buttonStyle(CapsuleStyle(kind: model.armed == nil ? .primary : .quiet, fills: true))
-                .help("Stops \(Format.names(idle.map(\.displayTitle), limit: 3)) and frees their memory. You can wake them later.")
+                .help("Stops \(Format.names(idle.map(\.displayTitle), limit: 3)) and frees \(idle.count == 1 ? "its" : "their") memory. Wake carries on from there.")
                 .transition(.opacity)
             }
         }

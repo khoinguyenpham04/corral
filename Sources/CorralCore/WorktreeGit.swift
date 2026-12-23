@@ -261,32 +261,125 @@ enum WorktreeGit {
         commits(at: location, repoPath: repoPath, git: git)?.unsaved
     }
 
-    /// The commit HEAD is on, and how many commits only this worktree keeps.
-    private static func commits(at location: [String], repoPath: String, git: String) -> (head: String, unsaved: Int)? {
-        func run(_ place: [String], _ arguments: [String], input: String? = nil) -> String? {
-            Subprocess.run(git, place + ["-c", "core.fsmonitor=false"] + arguments, input: input, timeout: 30)
-        }
-        guard let head = run(location, ["rev-parse", "--verify", "HEAD"]),
-              let log = run(location, ["reflog", "show", "--format=%H %gs", "HEAD"]),
-              let refs = run(location, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"])
+    /// The commits a worktree's entry holds on to.
+    private struct Held {
+        /// The commit HEAD is on.
+        var head: String
+        /// That, and refs of its own.
+        var current: Set<String>
+        /// Those, and everything in HEAD's log.
+        var all: Set<String>
+    }
+
+    private static func held(at location: [String], git: String) -> Held? {
+        func run(_ arguments: [String]) -> String? { self.run(git, location, arguments) }
+        guard let head = run(["rev-parse", "--verify", "HEAD"]),
+              let log = run(["reflog", "show", "--format=%H %gs", "HEAD"]),
+              let refs = run(["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"])
         else { return nil }
         let current = Set([head, refs].joined(separator: "\n").split(separator: "\n").map(String.init).filter(isCommitID))
-        let all = current.union(logged(inReflog: log).filter(isCommitID))
+        return Held(
+            head: head.trimmingCharacters(in: .whitespacesAndNewlines), current: current, all: current.union(logged(inReflog: log).filter(isCommitID))
+        )
+    }
+
+    private static func run(_ git: String, _ place: [String], _ arguments: [String], input: String? = nil) -> String? {
+        Subprocess.run(git, place + ["-c", "core.fsmonitor=false"] + arguments, input: input, timeout: 30)
+    }
+
+    /// What keeps a commit for good, and what keeps one HEAD has moved on from as long as git
+    /// would have anyway.
+    private static let lasting = ["--branches", "--remotes", "--tags"]
+    private static let logs = lasting + ["--single-worktree", "--reflog"]
+
+    /// Asks which of these commits, and the ones before them, none of the keepers has.
+    private static func missing(_ commits: Set<String>, from keepers: [String], repoPath: String, git: String, _ options: [String]) -> String? {
+        run(
+            git, ["-C", repoPath], ["rev-list"] + options + ["--ignore-missing", "--stdin", "--not"] + keepers,
+            input: commits.sorted().joined(separator: "\n") + "\n"
+        )
+    }
+
+    /// The commit HEAD is on, and how many commits only this worktree keeps.
+    private static func commits(at location: [String], repoPath: String, git: String) -> (head: String, unsaved: Int)? {
+        guard let held = held(at: location, git: git) else { return nil }
         func count(_ commits: Set<String>, _ keepers: [String]) -> Int? {
-            run(["-C", repoPath], ["rev-list", "--count", "--ignore-missing", "--stdin", "--not"] + keepers, input: commits.sorted().joined(separator: "\n") + "\n")
-                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            missing(commits, from: keepers, repoPath: repoPath, git: git, ["--count"]).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         }
-        let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
         // Reading every log takes ten times as long as the branches, which have them all for most
         // worktrees; counting against more can only find fewer.
-        let lasting = ["--branches", "--remotes", "--tags"]
-        guard let onNoBranch = count(all, ["--branches"]) else { return nil }
-        if onNoBranch == 0 { return (trimmed, 0) }
+        guard let onNoBranch = count(held.all, ["--branches"]) else { return nil }
+        if onNoBranch == 0 { return (held.head, 0) }
         // What it's on now has to be on something that lasts, which a log isn't: git clears a
         // commit no branch has from those after a month. What it has moved on from only has to
-        // be in one, where git keeps it as long as it would have anyway.
-        guard let now = count(current, lasting), let before = count(all, lasting + ["--single-worktree", "--reflog"]) else { return nil }
-        return (trimmed, max(now, before))
+        // be in one.
+        guard let now = count(held.current, lasting), let before = count(held.all, logs) else { return nil }
+        return (held.head, max(now, before))
+    }
+
+    // MARK: Putting right what keeps it
+
+    /// The most branches one worktree's commits get.
+    static let branchLimit = 10
+
+    /// Gives every commit only this worktree keeps a branch, named after the worktree, without
+    /// touching anything in it: the one it's on first, then any it has moved on from, which need
+    /// a branch each. The names of the branches made; nil when git didn't answer, or when there
+    /// would be more than `branchLimit`, and then none is made.
+    static func branch(_ worktree: LinkedWorktree) -> [String]? {
+        guard let git = Subprocess.git, let held = held(at: ["-C", worktree.path], git: git),
+              let listed = run(git, ["-C", worktree.repoPath], ["for-each-ref", "--format=%(refname)", "refs/heads"])
+        else { return nil }
+        // The newest commit of each line of work: nothing else that's missing comes after it.
+        var tips: [String] = []
+        for (commits, keepers) in [(Set([held.head]), lasting), (held.current, lasting), (held.all, logs)] {
+            while true {
+                let kept = tips.isEmpty ? keepers : tips + keepers
+                guard let found = missing(commits, from: kept, repoPath: worktree.repoPath, git: git, ["--topo-order", "--max-count=1"]) else { return nil }
+                let tip = found.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard isCommitID(tip) else { break }
+                guard tips.count < branchLimit else { return nil }
+                tips.append(tip)
+            }
+        }
+        // Names that differ only in capitals are one file on most Macs.
+        var taken = Set(listed.split(separator: "\n").map { $0.dropFirst("refs/heads/".count).lowercased() })
+        var made: [String] = []
+        for tip in tips {
+            let name = freeName(branchName(worktree.name), taken)
+            guard run(git, ["-C", worktree.repoPath], ["branch", "--no-track", name, tip]) != nil else {
+                return nil
+            }
+            taken.insert(name.lowercased())
+            made.append(name)
+        }
+        return made
+    }
+
+    /// A worktree's name as git takes one for a branch.
+    static func branchName(_ name: String) -> String {
+        let plain = name.map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "-" }
+        let words = String(plain).split(separator: "-").joined(separator: "-")
+        return words.isEmpty ? "worktree" : words
+    }
+
+    /// The name, or the first of name-2, name-3 and so on that no branch has, or has as a folder.
+    static func freeName(_ name: String, _ taken: Set<String>) -> String {
+        func isFree(_ name: String) -> Bool {
+            let name = name.lowercased()
+            return !taken.contains { $0 == name || $0.hasPrefix(name + "/") }
+        }
+        if isFree(name) { return name }
+        var number = 2
+        while !isFree("\(name)-\(number)") { number += 1 }
+        return "\(name)-\(number)"
+    }
+
+    /// Undoes `git worktree lock`. Whether it's unlocked now.
+    static func unlock(_ worktree: LinkedWorktree) -> Bool {
+        guard let git = Subprocess.git else { return false }
+        _ = run(git, ["-C", worktree.repoPath], ["worktree", "unlock", worktree.path])
+        return access(worktree.adminDir + "/locked", F_OK) != 0
     }
 
     /// The commits HEAD's log (newest first, as `%H %gs`) holds on to: every entry's commit,

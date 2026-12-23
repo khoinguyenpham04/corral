@@ -200,7 +200,7 @@ struct IconButton: View {
     }
 }
 
-/// How many agents in a worktree are idle enough to hibernate. Click to hibernate them.
+/// How many agents in a worktree are idle enough to sleep. Click to put them to sleep.
 struct MoonButton: View {
     @Environment(\.palette) private var palette
     let count: Int
@@ -216,7 +216,7 @@ struct MoonButton: View {
         }
         .buttonStyle(CapsuleStyle(small: true))
         .help(help)
-        .accessibilityLabel("Hibernate \(DiskText.count(count, "idle agent", "idle agents"))")
+        .accessibilityLabel("Put \(DiskText.count(count, "idle agent", "idle agents")) to sleep")
     }
 }
 

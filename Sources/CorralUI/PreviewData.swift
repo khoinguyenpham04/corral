@@ -176,12 +176,14 @@ public enum PreviewData {
                           "src/layouts/Base.astro", "README.md", "src/pages/index.astro"],
                 extra: 31, now: now
             ),
+            item("cache-headers", "Claude", title: "Cache headers for the media route", 0.3, of: 2.4, edited: 9, holds: [.hibernated], now: now),
             item("theme-tokens", "Codex", repo: "studio", 0.5, of: 2.9, edited: 5, landing: .noBase, now: now),
             item("image-toolbar", "Claude", 0.15, of: 0.9, edited: 0.001, landing: .landed(into: "main"), stale: true, now: now),
             // Can't be moved.
             item("search-rebase", nil, repo: "studio", 0.9, of: 2.6, edited: 1.1, landing: .open(commits: 6, base: "main"), holds: [.busy("rebase")], now: now),
             item("review-pr3582", "Codex", 0.24, of: 3.7, edited: 17, landing: nil, holds: [.unsavedCommits(7)], now: now),
             item("epic-sanderson", "Claude", title: "Trim the changelog", 0.03, of: 0.8, edited: 1.2, holds: [.inUse("zsh")], now: now),
+            item("release-notes", "Claude", title: "Draft the release notes", 0.4, of: 2.2, edited: 6, holds: [.locked], now: now),
         ]
         return DiskReport(worktrees: items.sorted { ($0.usage?.freeable ?? 0) > ($1.usage?.freeable ?? 0) })
     }
@@ -228,6 +230,25 @@ public enum PreviewData {
             )
         }
         return DiskReport(worktrees: items.sorted { ($0.usage?.freeable ?? 0) > ($1.usage?.freeable ?? 0) })
+    }
+
+    /// What doing something about one of these would come to.
+    public static func outcome(of fix: WorktreeFix, _ worktree: LinkedWorktree) -> WorktreeFix.Outcome {
+        switch fix {
+        case .branch: .branched([worktree.name])
+        case .unlock: .unlocked
+        case .check: .checked
+        }
+    }
+
+    /// The report after that: nothing keeps the worktree any more.
+    public static func fixed(_ report: DiskReport, _ item: IdleWorktree) -> DiskReport {
+        var report = report
+        guard let index = report.worktrees.firstIndex(where: { $0.id == item.id }) else { return report }
+        report.worktrees[index].holds.removeAll(where: \.keepsIt)
+        if report.worktrees[index].git?.unsavedCommits ?? 0 > 0 { report.worktrees[index].landing = .open(commits: item.git?.unsavedCommits ?? 1, base: "main") }
+        report.worktrees[index].git?.unsavedCommits = 0
+        return report
     }
 
     /// What a careful look at one of these would find.

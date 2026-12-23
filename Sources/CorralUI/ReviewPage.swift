@@ -40,7 +40,7 @@ private struct ReviewRow: View {
         let files = cleaning ? nil : row.plan.flatMap(DiskText.files(of:))
         let checking = row.check == .checking
         let repo = row.item.worktree.repoName
-        let note = moving ? "Moving…" : DiskText.commits(of: row.item)
+        let note = moving ? "Moving…" : DiskText.commits(of: row.item) ?? (model.sleepers(in: row.item).isEmpty ? nil : Hold.hibernated.caption)
         Row(height: height, action: checkable ? toggle : nil) { _ in
             HStack(spacing: 0) {
                 ZStack {

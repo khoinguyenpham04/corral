@@ -15,7 +15,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     func setUp() {
         center.delegate = self
-        let hibernate = UNNotificationAction(identifier: Self.hibernateAction, title: "Hibernate idle agents")
+        let hibernate = UNNotificationAction(identifier: Self.hibernateAction, title: "Put idle agents to sleep")
         let category = UNNotificationCategory(identifier: Self.category, actions: [hibernate], intentIdentifiers: [])
         center.setNotificationCategories([category])
     }

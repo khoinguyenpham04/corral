@@ -2,7 +2,7 @@ import CorralCore
 import SwiftUI
 
 /// What isn't a worktree, a line each until it's opened: services every worktree shares,
-/// hibernated agents, other apps, and what Corral has done.
+/// sleeping agents, other apps, and what Corral has done.
 struct OtherRows: View {
     let model: PanelModel
 
@@ -15,7 +15,7 @@ struct OtherRows: View {
                 }
             }
             if !model.hibernated.isEmpty {
-                OpenRow(id: "hibernated", title: "Hibernated agents", model: model) {
+                OpenRow(id: "hibernated", title: "Sleeping agents", model: model) {
                     Capped(id: "hibernated", items: model.hibernated, model: model) { HibernatedItem(record: $0, model: model) }
                     if model.hibernated.count > 1 {
                         InsideButton("Wake all") { model.actions.wake(model.hibernated) }
@@ -136,7 +136,7 @@ private struct HibernatedItem: View {
     private var about: String {
         [
             record.title, "\(record.harness.displayName) in \(record.host.name)", record.checkout.map { "Worked in \($0)" },
-            "Hibernated " + Format.ago(model.now.timeIntervalSince(record.hibernatedAt)), "Used \(Format.bytes(record.memory))",
+            "Put to sleep " + Format.ago(model.now.timeIntervalSince(record.hibernatedAt)), "Used \(Format.bytes(record.memory))",
         ]
         .compactMap { $0 }.joined(separator: "\n")
     }
@@ -175,7 +175,7 @@ private struct ActivityItem: View {
     static func sentence(_ entry: ActivityEntry) -> String {
         switch entry.action {
         case .stopped: "Stopped \(entry.title)"
-        case .hibernated: "Hibernated “\(entry.title)”"
+        case .hibernated: "Put “\(entry.title)” to sleep"
         case .woke: "Woke “\(entry.title)”"
         case .forgot: "Removed “\(entry.title)”"
         case .failed: "Couldn’t stop \(entry.title)"

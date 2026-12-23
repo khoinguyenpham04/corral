@@ -156,7 +156,7 @@ func runChecks() -> Int32 {
         _ = model.press(.space)
         t.equal(model.checked.count, 5, "with some unchecked, it checks the rest")
         model.toggleAll(unfinished)
-        t.equal(model.checked.count, 12, "unfinished ones can all be checked too")
+        t.equal(model.checked.count, 13, "unfinished ones can all be checked too")
     }
 
     // Under review: a copy, frozen when it opened.
@@ -452,8 +452,8 @@ func runChecks() -> Int32 {
         let agent = snapshot.checkouts[place].groups.firstIndex { model.isIdle($0) && model.canHibernate($0) }!
         snapshot.checkouts[place].groups[agent].agent?.state = .waiting
         model.snapshot = snapshot
-        t.equal(model.idleAgents.count, idle - 1, "Hibernate leaves it alone")
-        t.expect(model.canHibernate(snapshot.checkouts[place].groups[agent]), "though it can be hibernated on its own row")
+        t.equal(model.idleAgents.count, idle - 1, "sleep leaves it alone")
+        t.expect(model.canHibernate(snapshot.checkouts[place].groups[agent]), "though it can go to sleep from its own row")
     }
 
     // A page's height is known before it's drawn, so what's drawn has to match it, row by row.
@@ -468,6 +468,8 @@ func runChecks() -> Int32 {
         let expected = chrome(model, model.list.height)
         model.folded = []
         t.equal(chrome(model, model.list.height), expected, "with every section open")
+        model.opened = Set(model.list.blocked.map(\.id))
+        t.equal(chrome(model, model.list.height), expected, "and what can't be moved saying why")
         model.query = "studio"
         t.equal(chrome(model, model.list.height), expected, "while searching")
         model.query = ""
@@ -492,6 +494,63 @@ func runChecks() -> Int32 {
             )
             t.expect(Int((drawn.height / 14).rounded()) <= kept, "\(kept) lines for “\(reason)”")
         }
+    }
+
+    // One that can't be moved says why and what to do about it, by pointer or by keyboard.
+    do {
+        let model = fresh()
+        var fixed: [String] = []
+        model.actions.fix = { fix, item in fixed.append("\(fix) \(item.worktree.name)") }
+        var opened: [String] = []
+        model.actions.openTerminal = { opened.append($0) }
+        model.toggleSection(.tier(.blocked))
+        let detached = item(model, "review-pr3582")
+        while model.cursor != detached.id { _ = model.press(.down) }
+        let closed = model.list.height
+        t.expect(model.press(.enter) && model.opened == [detached.id], "Return opens the row")
+        t.expect(model.list.height > closed + 40, "and the list has room for what's under it")
+        t.expect(model.press(.down) && model.cursor == "help:" + detached.id, "Down goes to its buttons")
+        t.expect(model.press(.space) && fixed == ["branch review-pr3582"], "Space presses the first, which makes a branch: \(fixed)")
+        t.expect(model.press(.right) && model.press(.enter) && opened == [detached.worktree.path], "Right goes to the next")
+        _ = model.press(.right)
+        _ = model.press(.right)
+        t.equal(model.choice, 2, "and stops at the last")
+        for _ in 0..<3 { _ = model.press(.left) }
+        t.expect(model.opened.isEmpty && model.cursor == detached.id, "Left past the first closes it")
+        t.equal(model.list.height, closed, "and the list is as it was")
+        model.fixing = [detached.id]
+        model.opened = [detached.id]
+        _ = model.press(.down)
+        _ = model.press(.enter)
+        t.equal(fixed.count, 1, "nothing is done twice at once")
+        model.fixing = []
+        model.settings.readOnly = true
+        _ = model.press(.enter)
+        t.expect(fixed.count == 1 && opened.count == 2, "in read-only mode the first button is another")
+    }
+
+    // An agent asleep in a worktree doesn't keep it, but it isn't finished either.
+    do {
+        let model = fresh()
+        let sleeping = item(model, "cache-headers")
+        t.expect(names(model.list.unfinished).contains("cache-headers") && !model.checked.contains(sleeping), "it's unfinished, and starts unchecked")
+        t.equal(sleeping.reason(now: now), "Has a sleeping agent", "and says why")
+        model.setChecked([sleeping], true)
+        t.expect(model.checked.contains(sleeping), "and can go")
+    }
+
+    // Pressing the icon while the panel is open closes it, and letting go doesn't open it again.
+    do {
+        var press = ClosingPress()
+        let icon = CGPoint(x: 1200, y: 1100)
+        t.expect(!press.began(icon, time: 100), "the first click opens it")
+        press.note(at: icon, time: 105)
+        t.expect(press.began(CGPoint(x: 1202, y: 1099), time: 105.2), "the second one closed it already")
+        t.expect(!press.began(icon, time: 105.4), "and the third opens it, however soon")
+        press.note(at: CGPoint(x: 600, y: 400), time: 110)
+        t.expect(!press.began(icon, time: 110.3), "a click elsewhere closed it: the icon opens it")
+        press.note(at: icon, time: 120)
+        t.expect(!press.began(icon, time: 300), "and one that ended somewhere else is forgotten")
     }
 
     // Only what's on screen.

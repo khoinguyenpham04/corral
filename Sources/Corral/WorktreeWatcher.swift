@@ -136,6 +136,13 @@ final class WorktreeWatcher {
         lookAtChanged()
     }
 
+    /// Looks at one worktree again right away, after Corral changed something about it.
+    func look(at path: String) {
+        urgent.insert(path)
+        outdated.insert(path)
+        lookAtChanged()
+    }
+
     /// Looks again now, for Refresh.
     func refresh() {
         guard ready else { return }
@@ -181,7 +188,7 @@ final class WorktreeWatcher {
     /// `each` hears what became of every one as it happens, and it's off the list by then. Stops
     /// between two worktrees when the surrounding task is cancelled.
     func cleanUp(
-        _ checked: [WorktreeTrash.Checked], hibernated: [HibernationRecord],
+        _ checked: [WorktreeTrash.Checked],
         look: () async -> (processes: [ProcessRecord], running: [String: String]), each: (WorktreeTrash.Outcome) -> Void
     ) async -> WorktreeTrash.Result {
         let store = monitor.store
@@ -192,7 +199,7 @@ final class WorktreeWatcher {
             let changed = await mayHaveChanged(check.item.worktree.path)
             guard !Task.isCancelled else { break }
             let outcome = await Background.run(.userInitiated) {
-                WorktreeTrash.clean(check, processes: processes, running: running, hibernated: hibernated, changed: changed, store: store)
+                WorktreeTrash.clean(check, processes: processes, running: running, changed: changed, store: store)
             }
             switch outcome {
             case let .trashed(item):

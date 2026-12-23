@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store = AppStore(demo: CommandLine.arguments.contains("--demo"))
         panel = PanelController(model: store.model)
         settingsWindow = SettingsWindowController(model: store.model, updates: store.updates) { [weak self] in self?.store.uninstall() }
-        statusItem = StatusItemController(onClick: { [weak self] in self?.togglePanel() }, menu: { [weak self] in self?.menu() ?? NSMenu() })
+        statusItem = StatusItemController(onClick: { [weak self] in self?.iconClicked() }, menu: { [weak self] in self?.menu() ?? NSMenu() })
 
         store.model.actions.openSettings = { [weak self] in
             self?.panel.hide()
@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         watchSettings()
         store.start()
+        if CommandLine.arguments.contains("--settings") { return settingsWindow.show() }
         if CommandLine.arguments.contains("--open") || store.demo {
             // Give the menu bar a moment to place the icon before deciding where the panel goes.
             Task { @MainActor [weak self] in
@@ -71,6 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showPanel()
             }
         }
+    }
+
+    private func iconClicked() {
+        guard panel.isVisible || !panel.closedByThisClick() else { return }
+        togglePanel()
     }
 
     private func togglePanel() {
@@ -106,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let idle = store.settings.readOnly ? [] : store.model.idleAgents(in: store.latest)
         if !idle.isEmpty {
-            menu.addItem(item("Hibernate \(idle.count) Idle Agent\(idle.count == 1 ? "" : "s") (\(Format.bytes(idle.reduce(0) { $0 + $1.memory })))", #selector(hibernateIdle), key: ""))
+            menu.addItem(item("Put \(idle.count) Idle Agent\(idle.count == 1 ? "" : "s") to Sleep (\(Format.bytes(idle.reduce(0) { $0 + $1.memory })))", #selector(hibernateIdle), key: ""))
             // Say which agents it will stop before it does.
             for title in idle.prefix(6).map(\.displayTitle) + (idle.count > 6 ? ["and \(idle.count - 6) more"] : []) {
                 let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")

@@ -79,7 +79,7 @@ struct Output {
         guard !idle.isEmpty else { return }
         line("")
         let freed = Format.bytes(idle.reduce(0) { $0 + $1.memory })
-        line(moon("☾ ") + "\(idle.count) idle agent\(idle.count == 1 ? " uses" : "s use") \(freed). Free it with " + bold("corral hibernate"))
+        line(moon("☾ ") + "\(idle.count) idle agent\(idle.count == 1 ? " uses" : "s use") \(freed). Free it with " + bold("corral sleep"))
     }
 
     func groupLine(_ group: ProcessGroup, now: Date, nameWidth: Int) {
@@ -129,7 +129,7 @@ struct Output {
         let time = entry.date.formatted(date: .omitted, time: .shortened)
         let verb: String
         switch entry.action {
-        case .hibernated: verb = fit("hibernated", 16)
+        case .hibernated: verb = fit("put to sleep", 16)
         case .stopped: verb = fit("stopped", 16)
         case .failed: verb = moon(fit("didn’t stop", 16))
         case .woke: verb = fit("woke", 16)

@@ -43,3 +43,22 @@ extension View {
         background { RoundedRectangle(cornerRadius: Metrics.corner, style: .continuous).inset(by: 1).fill(.black).shadow(color: color, radius: radius, y: y) }
     }
 }
+
+/// The press outside the panel that closed it. Macs draw the menu bar in a process of its own, so
+/// pressing Corral's icon is one too, and letting go is the click that would open the panel again.
+/// It's told by its place, which holds on every screen the icon is on.
+public struct ClosingPress: Sendable {
+    private var press: (place: CGPoint, time: TimeInterval)?
+
+    public init() {}
+
+    public mutating func note(at place: CGPoint, time: TimeInterval) { press = (place, time) }
+
+    /// Whether a click on the icon that ends here and now began by closing the panel. Yes at most
+    /// once for each press.
+    public mutating func began(_ place: CGPoint, time: TimeInterval) -> Bool {
+        defer { press = nil }
+        guard let press else { return false }
+        return hypot(press.place.x - place.x, press.place.y - place.y) < 12 && time - press.time < 5
+    }
+}

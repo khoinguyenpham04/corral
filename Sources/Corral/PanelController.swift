@@ -29,6 +29,7 @@ final class PanelController {
     private let panel = FloatingPanel()
     private let model: PanelModel
     private var monitors: [Any] = []
+    private var closing = ClosingPress()
     private(set) var isVisible = false
     var onVisibilityChange: (Bool) -> Void = { _ in }
     var onShortcut: (String) -> Void = { _ in }
@@ -41,9 +42,8 @@ final class PanelController {
         host.rootView = PanelHost(model: model) { [weak self] in self?.hide() }
     }
 
-    func toggle(below button: NSStatusBarButton?) {
-        isVisible ? hide() : show(below: button)
-    }
+    /// Whether the click on the icon that just ended closed the panel as it began.
+    func closedByThisClick() -> Bool { closing.began(NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) }
 
     /// Shows the panel under `button`, or at the top right of the screen with the mouse when the
     /// menu bar had no room for the button.
@@ -101,7 +101,10 @@ final class PanelController {
         removeMonitors()
         // Clicks in other apps (and on the transparent part of this window) close the panel.
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.hide() }
+            MainActor.assumeIsolated {
+                self?.closing.note(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
+                self?.hide()
+            }
         }) {
             monitors.append(monitor)
         }

@@ -26,6 +26,8 @@ public struct PanelActions {
     public var restore: @MainActor (SavedCopy) -> Void = { _ in }
     public var revealSaved: @MainActor (SavedCopy) -> Void = { _ in }
     public var deleteSaved: @MainActor (SavedCopy) -> Void = { _ in }
+    /// Does something about what keeps a worktree where it is.
+    public var fix: @MainActor (WorktreeFix, IdleWorktree) -> Void = { _, _ in }
     public var reveal: @MainActor (String) -> Void = { _ in }
     public var openTerminal: @MainActor (String) -> Void = { _ in }
     public var copy: @MainActor (String) -> Void = { _ in }
@@ -117,6 +119,12 @@ public final class PanelModel {
     public var searching = false
     /// Disk sections folded down to their name.
     public var folded: Set<DiskList.SectionID> = [.tier(.blocked), .recent] { didSet { layOut(moving: true) } }
+    /// Worktrees that can't be moved whose rows are open, to say why and what to do.
+    public var opened: Set<String> = [] { didSet { layOut(moving: true) } }
+    /// Worktrees something is being done about right now.
+    public var fixing: Set<String> = []
+    /// Which button the keyboard is on under an open row.
+    public internal(set) var choice = 0
     /// The same while searching, when every section starts open.
     @ObservationIgnored private var foldedInSearch: Set<DiskList.SectionID> = []
     /// The pointer is on the list, so rows keep their places while new measurements come in.
@@ -144,7 +152,7 @@ public final class PanelModel {
     /// Where the keyboard is on the Disk tab. Nil until a key moves it there.
     public internal(set) var stop: DiskStop?
     /// The row, header or review row it's on, in the list.
-    public internal(set) var cursor: String?
+    public internal(set) var cursor: String? { didSet { choice = 0 } }
     /// A menu the keyboard asked for, open until it's been shown.
     var opensMenu: DiskStop?
     /// Whether the header's figure rolls to its next value. Drawing the roll takes the processor
@@ -202,7 +210,7 @@ public final class PanelModel {
         let policy = StopPolicy.of(group)
         if policy == .hibernate, let agent = group.agent, agent.host.bundleID == "com.anthropic.claudefordesktop",
            !settings.hibernateDesktopSessions {
-            return .managed(.init(reason: "Hibernating Claude Desktop sessions is off in Corral’s settings."))
+            return .managed(.init(reason: "Putting Claude Desktop sessions to sleep is off in Corral’s settings."))
         }
         return policy
     }
@@ -301,7 +309,7 @@ public final class PanelModel {
         isBehind = false
         let next = DiskList(
             disk, copies: savedCopies, now: now, sort: settings.diskSort, query: query,
-            folded: query.isEmpty ? folded : foldedInSearch, uncapped: uncapped, keeping: pointsAtList && !moving ? list : nil
+            folded: query.isEmpty ? folded : foldedInSearch, uncapped: uncapped, opened: opened, keeping: pointsAtList && !moving ? list : nil
         )
         guard next != list else { return }
         let rolls = tab == .memory || cleaning != nil || !trashing.isEmpty

@@ -3,24 +3,24 @@ import Darwin
 import Foundation
 
 let usage = """
-corral: see which worktree uses your memory or disk, and hibernate idle agents.
+corral: see which worktree uses your memory or disk, and put idle agents to sleep.
 
 USAGE
   corral [ls]                     worktrees, what runs in them, and their memory
   corral agents [--idle]          agents, and how long each has been idle
-  corral hibernate [ID…]          stop idle agents, so you can wake them later
+  corral sleep [ID…]              stop idle agents, so you can wake them later
       --idle-for 30m                only agents idle at least this long (default: Corral’s setting)
       --dry-run                     show what would stop
       --force                       include agents that are working or need you
-  corral wake [ID]                wake a hibernated agent (here, if it ran in a terminal)
-      --list                        list hibernated agents
+  corral wake [ID]                wake a sleeping agent (here, if it ran in a terminal)
+      --list                        list sleeping agents
       --print                       print the resume command instead of running it
   corral stop PID…                stop the process group a PID belongs to
       --force                       also stop agents mid-task, and things another app owns
   corral disk                     idle worktrees: which are finished, and what each frees
   corral saved                    recently deleted worktrees
   corral restore NAME             bring one of them back
-  corral log [--all]              what Corral stopped, hibernated, woke and deleted, newest last
+  corral log [--all]              what Corral stopped, put to sleep, woke and deleted, newest last
   corral status                   one line, for shell prompts and status bars
   corral version [--check]        this version; --check asks GitHub for a newer one
   corral update                   install the newest release and reopen Corral
@@ -167,7 +167,7 @@ case "status":
         print(parts.compactMap { $0 }.joined(separator: "  "))
     }
 
-case "hibernate":
+case "sleep", "hibernate":
     refuseIfReadOnly()
     let threshold = flagValue("--idle-for").flatMap(duration) ?? defaultIdle
     let ids = positional()
@@ -183,7 +183,7 @@ case "hibernate":
     }
     let blocked = candidates.filter { !($0.agent?.canHibernate ?? false) }
     for group in blocked {
-        out.line(out.dim("  can’t hibernate ") + (group.agent?.displayTitle ?? group.title) + out.dim(" (\(group.agent?.host.name ?? "") manages it)"))
+        out.line(out.dim("  can’t put ") + (group.agent?.displayTitle ?? group.title) + out.dim(" to sleep (\(group.agent?.host.name ?? "") manages it)"))
     }
     // Like the app, leave agents in the middle of a task alone unless told otherwise. One that
     // needs you stops when it's asked for by name.
@@ -197,7 +197,7 @@ case "hibernate":
     }
     let targets = candidates.filter { group in (group.agent?.canHibernate ?? false) && !busy.contains(group) }
     if targets.isEmpty {
-        out.line(ids.isEmpty ? "No agents idle for \(Format.duration(threshold)) or more." : "Nothing to hibernate.")
+        out.line(ids.isEmpty ? "No agents idle for \(Format.duration(threshold)) or more." : "Nothing to put to sleep.")
         exit(blocked.isEmpty ? 0 : 1)
     }
     if arguments.contains("--dry-run") {
@@ -208,14 +208,14 @@ case "hibernate":
     let records = await Hibernator.hibernate(targets, in: snapshot, source: .cli, store: store)
     for record in records { out.line(out.moon("☾ ") + record.title + out.dim("  " + Format.bytes(record.memory))) }
     let freed = records.reduce(0) { $0 + $1.memory }
-    out.line("Hibernated \(records.count) of \(targets.count) and freed \(Format.bytes(freed)). Wake them with " + out.bold("corral wake"))
+    out.line("Put \(records.count) of \(targets.count) to sleep and freed \(Format.bytes(freed)). Wake them with " + out.bold("corral wake"))
 
 case "wake":
     let running = Set((await engine.snapshot()).agents.compactMap { $0.agent?.sessionID })
     let records = store.reconcile(runningSessions: running)
     let ids = positional()
     if arguments.contains("--list") || (records.isEmpty && ids.isEmpty) {
-        if records.isEmpty { out.line("No hibernated agents."); exit(0) }
+        if records.isEmpty { out.line("No agents are asleep."); exit(0) }
         for record in records { out.recordLine(record) }
         exit(0)
     }
@@ -223,7 +223,7 @@ case "wake":
     let chosen: HibernationRecord
     if let id = ids.first {
         guard let match = records.first(where: { $0.id.uuidString.lowercased().hasPrefix(id.lowercased()) || $0.sessionID?.hasPrefix(id) == true })
-        else { fail("no hibernated agent matches \(id); see corral wake --list") }
+        else { fail("no sleeping agent matches \(id); see corral wake --list") }
         chosen = match
     } else if let match = records.first(where: { $0.cwd == here }) {
         chosen = match
@@ -239,6 +239,11 @@ case "wake":
         case let .app(bundleID): print("open -b \(bundleID)")
         }
         exit(0)
+    }
+    // Its worktree may have been moved to the Trash while it slept.
+    if case let .command(_, cwd) = chosen.resume, !FileManager.default.fileExists(atPath: cwd) {
+        let copy = savedCopies().first { cwd == $0.path || cwd.hasPrefix($0.path + "/") }
+        fail("the folder it worked in is gone" + (copy.map { "; bring it back first with corral restore \($0.folder.suffix(8))" } ?? ""))
     }
     store.remove([chosen.id])
     activity.append([ActivityEntry(.woke, chosen, source: .cli)])
@@ -279,7 +284,7 @@ case "stop":
         }
         if let agent = group.agent, agent.canHibernate {
             let records = await Hibernator.hibernate([group], in: snapshot, source: .cli, store: store)
-            out.line(records.isEmpty ? "Couldn’t stop \(group.displayTitle)" : out.moon("☾ ") + "Hibernated \(group.displayTitle) and freed \(Format.bytes(group.memory))")
+            out.line(records.isEmpty ? "Couldn’t stop \(group.displayTitle)" : out.moon("☾ ") + "Put \(group.displayTitle) to sleep and freed \(Format.bytes(group.memory))")
         } else {
             let stopped = await ProcessStopper.stop([group], in: snapshot, source: .cli).isEmpty
             out.line(stopped ? "Stopped \(group.displayTitle) and freed \(Format.bytes(group.memory))" : "Couldn’t stop \(group.displayTitle)")
@@ -347,7 +352,7 @@ case "log":
     if json {
         emit(Array(entries))
     } else if entries.isEmpty {
-        out.line(out.dim("Corral hasn’t stopped, hibernated or woken anything yet."))
+        out.line(out.dim("Corral hasn’t stopped, put to sleep or woken anything yet."))
     } else {
         let copies = Set(SavedCopies.shared.list().map(\.folder))
         for entry in entries { out.activityLine(entry, copies: copies) }

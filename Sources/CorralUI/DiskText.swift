@@ -23,7 +23,7 @@ public enum DiskText {
     public static func help(_ section: DiskList.SectionID, isChecking: Bool = false) -> String {
         switch section {
         case .tier(.finished): "All their commits are in the main branch, and nobody has edited them for a day"
-        case .tier(.unfinished): "They have commits or files that aren’t in the main branch, or someone edited them in the last day"
+        case .tier(.unfinished): "They have commits or files that aren’t in the main branch, someone edited them in the last day, or an agent is asleep in them"
         case .tier(.blocked): "Something is running in them, or they have something Corral can’t save"
         case .pending: isChecking ? "" : "Corral waits while your Mac is in Low Power Mode"
         case .recent: "They stay in the Trash until you empty it. After that, Corral can make them again from git and the files it saved."
@@ -60,7 +60,7 @@ public enum DiskText {
             if !shown.isEmpty, more > 0 { block.append("    and \(more.formatted()) more") }
             lines.append(block.joined(separator: "\n"))
         }
-        for hold in item.holds where !hold.isSaveable { lines.append(hold.reason) }
+        for hold in item.holds where hold.keepsIt || hold == .hibernated { lines.append(hold.reason) }
         return lines.joined(separator: "\n")
     }
 
@@ -121,6 +121,21 @@ public enum DiskText {
     }
 
     // MARK: Afterwards
+
+    /// What came of doing something about a worktree that can't be moved.
+    public static func result(_ outcome: WorktreeFix.Outcome, for worktree: LinkedWorktree) -> (message: String, detail: String?) {
+        switch outcome {
+        case let .branched(names):
+            switch names.count {
+            case 0: ("Every commit has a branch", nil)
+            case 1: ("Created branch “\(names[0])”", nil)
+            default: ("Created \(count(names.count, "branch", "branches"))", "Its commits weren’t in one line: " + names.joined(separator: ", "))
+            }
+        case .unlocked: ("Unlocked “\(worktree.label)”", nil)
+        case .checked: ("Checking “\(worktree.label)”", nil)
+        case let .failed(why): ("“\(worktree.label)” is as it was", why)
+        }
+    }
 
     /// What moving them did: how many went, and why the first one that stayed did. `asked` is
     /// more than went and stayed together when someone pressed Stop.

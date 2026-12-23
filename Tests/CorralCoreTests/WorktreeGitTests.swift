@@ -188,6 +188,65 @@ struct WorktreeGitTests {
         try sandbox.file("repo/.git/worktrees/feature/sequencer/todo", "revert abc123 one\nrevert def456 two\n")
         #expect(WorktreeCatalog.operation(inAdmin: worktree.adminDir) == "revert")
     }
+
+    /// A branch for every line of commits only the worktree keeps, and nothing in it touched.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func commitsOnNoBranchGetOne() throws {
+        let main = try real.repo(sandbox)
+        try real.git(["-C", main, "branch", "review-pr-7"])
+        try real.git(["-C", main, "worktree", "add", "-q", "--detach", sandbox.root + "/agent"])
+        let inside = ["-C", sandbox.root + "/agent"]
+        // One left behind, then two in a line.
+        try real.git(inside + ["commit", "-q", "--allow-empty", "-m", "left behind"])
+        try real.git(inside + ["checkout", "-q", "--detach", "main"])
+        try real.git(inside + ["commit", "-q", "--allow-empty", "-m", "one"])
+        try real.git(inside + ["commit", "-q", "--allow-empty", "-m", "two"])
+        var agent = try real.worktree(main) { $0.path.hasSuffix("/agent") }
+        agent.name = "Review PR #7"
+        #expect(WorktreeGit.state(of: agent).unsavedCommits == 3)
+        let signature = WorktreeGit.signature(of: agent)
+
+        #expect(WorktreeFix.branch.apply(to: agent) == .branched(["Review-PR-7-2", "Review-PR-7-3"]))
+        #expect(WorktreeGit.state(of: agent).unsavedCommits == 0)
+        #expect(WorktreeGit.signature(of: agent) == signature)
+        #expect(try real.git(["-C", main, "log", "-1", "--format=%s", "Review-PR-7-2"]) == "two\n")
+        #expect(try real.git(["-C", main, "log", "-1", "--format=%s", "Review-PR-7-3"]) == "left behind\n")
+        // Asked again, there's nothing left to do.
+        #expect(WorktreeFix.branch.apply(to: agent) == .branched([]))
+    }
+
+    /// Too many to be worth a branch each: none is made, and it says so.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func tooManyLinesGetNoBranches() throws {
+        let main = try real.repo(sandbox)
+        try real.git(["-C", main, "worktree", "add", "-q", "--detach", sandbox.root + "/agent"])
+        let inside = ["-C", sandbox.root + "/agent"]
+        for number in 0...WorktreeGit.branchLimit {
+            try real.git(inside + ["checkout", "-q", "--detach", "main"])
+            try real.git(inside + ["commit", "-q", "--allow-empty", "-m", "try \(number)"])
+        }
+        let agent = try real.worktree(main) { $0.path.hasSuffix("/agent") }
+        guard case .failed = WorktreeFix.branch.apply(to: agent) else { Issue.record("made branches"); return }
+        #expect(try real.git(["-C", main, "branch", "--format=%(refname:short)"]).split(separator: "\n").filter { !$0.hasPrefix("(") } == ["feature", "main", "other"])
+    }
+
+    @Test(.enabled(if: RealGitTests.canUseGit)) func aLockComesOff() throws {
+        let main = try real.repo(sandbox)
+        try real.git(["-C", main, "worktree", "lock", sandbox.root + "/feature"])
+        let feature = try real.worktree(main) { $0.branch == "feature" }
+        #expect(feature.locked)
+        #expect(WorktreeFix.unlock.apply(to: feature) == .unlocked)
+        #expect(try !real.worktree(main) { $0.branch == "feature" }.locked)
+        // Twice is as good as once.
+        #expect(WorktreeFix.unlock.apply(to: feature) == .unlocked)
+    }
+
+    @Test func branchNames() {
+        #expect(WorktreeGit.branchName("Fix: the ~login^ page..") == "Fix-the-login-page")
+        #expect(WorktreeGit.branchName("codex/ab12") == "codex-ab12")
+        #expect(WorktreeGit.branchName("日本語") == "日本語")
+        #expect(WorktreeGit.branchName("…") == "worktree")
+        #expect(WorktreeGit.freeName("Agent", ["agent", "agent-2/part"]) == "Agent-3")
+        #expect(WorktreeGit.freeName("agent", ["agents"]) == "agent")
+    }
 }
 
 /// `corral disk`, which looks for itself each time it runs.
