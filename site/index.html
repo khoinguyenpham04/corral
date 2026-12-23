@@ -4,13 +4,13 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Corral: round up your worktrees</title>
-    <meta name="description" content="A Mac menu bar app that shows what each git worktree uses, puts idle coding agents to sleep, and clears out the worktrees you’re done with.">
+    <meta name="description" content="A free Mac menu bar app for people running lots of coding agents. See what each git worktree is using, and get the memory and disk space back.">
     <link rel="canonical" href="https://corral.noahpham.me/">
     <meta name="theme-color" content="#141414">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://corral.noahpham.me/">
     <meta property="og:title" content="Corral">
-    <meta property="og:description" content="Round up your worktrees. A free, open source Mac menu bar app.">
+    <meta property="og:description" content="See what each git worktree is using, and get the memory and disk space back. Free, for your Mac’s menu bar.">
     <meta property="og:image" content="https://corral.noahpham.me/card.png">
     <meta property="og:image:alt" content="Corral’s panel at sunset, listing worktrees by the memory they use">
     <meta name="twitter:card" content="summary_large_image">
@@ -46,7 +46,7 @@
       <section class="hero" data-stage="start">
         <div data-words>
           <h1>Round up<br>your worktrees.</h1>
-          <p>Corral lives in your Mac’s menu bar. It shows what each git worktree uses, puts idle coding agents to sleep, and clears out the worktrees you’re done with.</p>
+          <p>Running a lot of coding agents? Corral sits in your Mac’s menu bar, shows what each worktree is using, and helps you get the memory and disk space back.</p>
           <div class="get">
             <button class="command" aria-label="Copy the install command"><code>curl -fsSL https://corral.noahpham.me/install | bash</code><span class="evening">Copy</span></button>
             <div class="note" role="status">
@@ -61,23 +61,23 @@
 
       <section class="inside" data-stage="inside">
         <div data-words>
-          <h2>See what’s running in each one.</h2>
-          <p>Every server, build and agent, with its port and its memory. Servers left behind when a terminal closed are marked, so you can stop them.</p>
+          <h2>See what’s eating your memory.</h2>
+          <p>Your dev servers, builds and agents, sorted by worktree. If a server is still running after you closed its terminal, it’s marked in red so you can stop it.</p>
         </div>
       </section>
 
       <section data-stage="asleep">
         <div data-words>
           <h2>Put idle agents to sleep.</h2>
-          <p>A sleeping agent uses no memory. Wake it, and it picks up where it left off. Works with Claude Code, Codex, OpenCode and Pi.</p>
+          <p>Yesterday’s agent is still using memory. Put it to sleep, and wake it when you want to pick up where you left off. Works with Claude Code, Codex, OpenCode and Pi.</p>
         </div>
         <div class="panel" data-panel="asleep" role="group" aria-label="A working copy of Corral’s panel"></div>
       </section>
 
       <section class="disk" data-stage="disk">
         <div data-words>
-          <h2>Clear out the finished ones.</h2>
-          <p>Corral knows which worktrees are already in main. It copies anything git doesn’t have before one goes to the Trash, so you can bring it back.</p>
+          <h2>Throw out the ones you’ve merged.</h2>
+          <p>Corral finds the worktrees that are already in main. It saves uncommitted changes and files like .env before anything goes to the Trash, so you can still get a worktree back.</p>
         </div>
         <div class="panel" data-panel="review" role="group" aria-label="A working copy of Corral’s panel"></div>
       </section>
@@ -85,13 +85,13 @@
       <section class="morning" data-stage="morning">
         <div data-words>
           <h2>Wake up to a tidy Mac.</h2>
-          <p>Nothing Corral sees leaves your Mac.</p>
+          <p>Free, open source, and nothing it sees leaves your Mac.</p>
           <div class="get">
             <button class="command" aria-label="Copy the install command"><code>curl -fsSL https://corral.noahpham.me/install | bash</code><span class="evening">Copy</span></button>
             <div class="note" role="status">
               <p class="wide-only">Paste it into Terminal, or <a class="download" href="https://github.com/noah-pham/corral/releases/download/v%VERSION%/Corral-%VERSION%.dmg">download the app</a>.</p>
               <a class="download evening narrow-only" href="https://github.com/noah-pham/corral/releases/download/v%VERSION%/Corral-%VERSION%.dmg">Download for Mac</a>
-              <p>Free and open source, for macOS 14 or later.</p>
+              <p>For macOS 14 or later.</p>
             </div>
           </div>
         </div>
