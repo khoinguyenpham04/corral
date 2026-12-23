@@ -2,15 +2,22 @@
 
 ## Unreleased
 
-Clean up many worktrees at once, see what's in them first, and get any of them back.
+A simpler panel, and a way to move many worktrees to the Trash at once: see what's in them first, and get any of them back.
 
-- **Ready, Review and Keeping.** The Disk tab sorts idle worktrees by whether they're finished. Ready ones have every commit in the main branch, squash and rebase merges included, nothing uncommitted but files tools leave behind, and no edits for a day. Anything else Corral could move is under Review with the reason, and starts unchecked. Keeping ones hold something Corral won't move.
-- **See what's in them first.** Review opens a page that lists every worktree you picked, with its size, the work in it and what Corral saves first. Corral looks at each one again while you read, and says why when one has to stay. One that has new work in it by the time it's its turn stays too.
+- **A simpler panel.** Every row is a name, where it belongs and how much it uses, and everything lines up. Explanations moved into tooltips. The memory bar, its colours and most counts are gone. Orange is what you can do, red is what can't be undone or was left running, and yellow is what needs you.
+- **The number at the top is what your worktrees use,** in the panel, the menu bar and `corral`. It used to include shared services, which have a line of their own.
+- **Logos.** Apps and agents show their own icon.
+- **Finished, Unfinished and Can't be moved.** The Disk tab sorts idle worktrees by whether they're finished. Finished ones have every commit in the main branch, squash and rebase merges included, nothing uncommitted but files tools leave behind, and no edits for a day. Unfinished ones say why, and start unselected. The rest hold something Corral won't move.
+- **See what's in them first.** Review opens a page that lists every worktree you picked, with its size, the files Corral saves first, and the commits that stay on its branch. Corral looks at each one again while you read, and says why when one has to stay. One that gets new work before its turn comes stays too.
 - **Your work is copied before a worktree moves.** Changed and new files, what's staged, and ignored files up to 5 MB, like `.env`, go to a folder of Corral's own, outside the repository. They used to go to the Trash with the worktree. If something can't be copied, the worktree stays.
-- **Recently cleaned up.** Put a worktree back from the Trash, or make it again from its copy after the Trash is emptied: branch, files and staged changes. `corral saved` and `corral restore` do the same.
-- **Made for a lot of worktrees.** Search, sort, and check a repository at a time. Your choices are remembered, until there's new work in a worktree you'd checked.
+- **Recently deleted.** Put a worktree back from the Trash, or make it again from its copy after the Trash is emptied: branch, files and staged changes. `corral saved` and `corral restore` do the same.
+- **Made for a lot of worktrees.** Search, sort, and select a section at a time. Your choices are remembered, until there's new work in a worktree you'd selected.
 - **Named by their session.** Rows show the title of the Claude Code session that worked in the worktree instead of a generated folder name.
-- **Always current.** Corral hears changes in idle worktrees, commits and new worktrees included, and checks that it's still hearing them. A worktree that has just changed is never Ready until Corral has looked at it again.
+- **Always current.** Corral hears changes in idle worktrees, commits and new worktrees included, and checks that it's still hearing them. A worktree that has just changed is never Finished until Corral has looked at it again.
+- **An agent that needs you isn't idle.** Hibernating idle agents, from the panel or with `corral hibernate`, leaves the ones waiting for your answer alone.
+- **Stop Everything asks on the row** instead of in a dialog, and opens it so you can see what would stop.
+- **Settings fit in one window,** with one label for each.
+- Sizes on disk are counted the way Finder counts them. Memory still matches Activity Monitor.
 - `corral disk` sorts the same way and asks git each time.
 - Uninstalling keeps the copies of your worktrees and says where they are.
 - Fixed: running many git commands at once could hang waiting for a thread to read their output.
