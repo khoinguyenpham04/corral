@@ -122,7 +122,7 @@ struct Output {
         line(id + fit(agent.displayTitle, max(20, width - 70)) + "  " + state + dim(fit(agent.host.name, 16)) + dim(fit(place, 22)) + right(Format.bytes(group.memory), 9))
     }
 
-    /// "Oct 16      15:02  stopped     astro dev :4323     post-haste      2.3 GB  from the panel".
+    /// "Oct 16      15:02  stopped     astro dev :4323     landing-page    2.3 GB  from the panel".
     /// `copies` are the names of the saved copies there still are.
     func activityLine(_ entry: ActivityEntry, copies: Set<String>) {
         let day = entry.date.formatted(.dateTime.month(.abbreviated).day())

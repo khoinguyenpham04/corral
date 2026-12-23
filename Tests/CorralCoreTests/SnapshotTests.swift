@@ -116,7 +116,7 @@ struct SnapshotTests {
 
     @Test func orphanedDevServersAreLeakedButLaunchAgentsAreNot() throws {
         let sandbox = try Sandbox()
-        let repo = try sandbox.repo("post-haste")
+        let repo = try sandbox.repo("landing-page")
         try sandbox.file("scratch/meadow-1.2/package.json", "{}")
         let scratch = sandbox.root + "/scratch/meadow-1.2"
         let records = [

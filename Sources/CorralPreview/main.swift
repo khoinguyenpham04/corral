@@ -49,7 +49,7 @@ func review(_ model: PanelModel, _ items: [IdleWorktree], checked: Int? = nil) {
 func renderHero() {
     let model = PanelModel(snapshot: PreviewData.hero(now: now), hibernated: [], settings: CorralSettings(defaults: defaults), now: now)
     model.scrolls = false
-    model.expanded = [model.snapshot.checkouts.first { $0.name == "meadow" }!.id]
+    model.expanded = [model.snapshot.checkouts.first { $0.name == "storefront" }!.id]
     let renderer = ImageRenderer(content: HeroScene(model: model))
     renderer.scale = 2
     guard let image = renderer.cgImage else {
@@ -136,9 +136,9 @@ func renderDisk() {
 
     both("list") { _ in }
     both("chosen") { model in
-        model.setChecked(named(model, "edit-reliability", "calendar-polish"), false)
-        model.setChecked(named(model, "sync-blog-demos", "playground-toolbar", "rss-feed"), true)
-        model.trashing = [named(model, "comments-page-header")[0].id]
+        model.setChecked(named(model, "saved-cart", "calendar-polish"), false)
+        model.setChecked(named(model, "product-search", "size-guide", "rss-feed"), true)
+        model.trashing = [named(model, "customer-reviews")[0].id]
     }
     both("none-chosen") { model in model.setChecked(model.checked, false) }
     both("everything-open") { model in model.folded = [] }
@@ -149,26 +149,26 @@ func renderDisk() {
     }
     both("one-repository") { model in
         model.savedCopies = []
-        model.disk!.worktrees.removeAll { $0.worktree.repoName != "studio" }
+        model.disk!.worktrees.removeAll { $0.worktree.repoName != "dashboard" }
     }
     both("sixty") { model in model.disk = PreviewData.disk(count: 60, repositories: 40, now: now) }
     both("by-last-edit") { model in model.sort(by: .touched) }
-    both("search") { model in model.query = "studio" }
+    both("search") { model in model.query = "dashboard" }
     both("search-nothing") { model in model.query = "quarterly report" }
-    both("review-checking") { model in review(model, model.checked + named(model, "playground-toolbar"), checked: 2) }
+    both("review-checking") { model in review(model, model.checked + named(model, "size-guide"), checked: 2) }
     both("review-ready") { model in
-        model.setChecked(named(model, "comments-page-header"), false)
+        model.setChecked(named(model, "customer-reviews"), false)
         review(model, model.checked)
     }
     both("review-files") { model in
-        review(model, named(model, "edit-reliability", "playground-toolbar", "sync-blog-demos", "media-usage-reconcile", "rss-feed"))
-        model.review!.expanded = Set(named(model, "edit-reliability", "playground-toolbar").map(\.id))
+        review(model, named(model, "saved-cart", "size-guide", "product-search", "stock-sync", "rss-feed"))
+        model.review!.expanded = Set(named(model, "saved-cart", "size-guide").map(\.id))
         model.setIncluded(model.review!.rows[3], false)
     }
     both("review-stays") { model in
         review(model, model.checked)
         model.finish(named(model, "calendar-polish")[0].id, .stays(Hold.unsavedCommits(2).reason))
-        model.finish(named(model, "publish-preview")[0].id, .stays(Hold.tooBigToSave(212 << 20).reason))
+        model.finish(named(model, "signup-test")[0].id, .stays(Hold.tooBigToSave(212 << 20).reason))
     }
     both("review-one") { model in review(model, named(model, "rss-feed")) }
     both("review-40") { model in
@@ -176,15 +176,15 @@ func renderDisk() {
         review(model, Array(model.disk!.worktrees.filter(\.canTrash).prefix(40)))
     }
     both("moving") { model in
-        review(model, model.checked + named(model, "playground-toolbar"))
+        review(model, model.checked + named(model, "size-guide"))
         model.startCleaning()
         model.finishMoving(model.review!.rows[0].id, kept: nil)
         model.startMoving(model.review!.rows[0].id)
     }
     both("toast-stayed") { model in
-        let moved = Set(named(model, "edit-reliability", "admin-dropdown-transition", "publish-preview").map(\.id))
+        let moved = Set(named(model, "saved-cart", "cart-drawer", "signup-test").map(\.id))
         model.disk!.worktrees.removeAll { moved.contains($0.id) }
-        let said = DiskText.result(moved: 3, kept: [("comments-page-header", Hold.inUse("zsh").reason)], asked: 4)
+        let said = DiskText.result(moved: 3, kept: [("customer-reviews", Hold.inUse("zsh").reason)], asked: 4)
         model.toast = Toast(message: said.message, detail: said.detail, action: .putBack([]))
     }
     both("toast-moved") { model in
@@ -227,10 +227,10 @@ MainActor.assumeIsolated {
     renderHero()
     renderInstallerBackground()
     renderSmallIcon()
-    let meadow = { (model: PanelModel) in model.snapshot.checkouts.first { $0.name == "meadow" }!.id }
+    let storefront = { (model: PanelModel) in model.snapshot.checkouts.first { $0.name == "storefront" }!.id }
     render("panel-dark", scheme: .dark) { _ in }
     render("panel-open", scheme: .dark) { model in
-        model.expanded = [meadow(model)]
+        model.expanded = [storefront(model)]
     }
     render("panel-update", scheme: .dark) { model in
         model.update = UpdateCheck.Release(version: "0.5.0")
@@ -249,7 +249,7 @@ MainActor.assumeIsolated {
         model.arm("leaked:" + leaked.map(\.id).sorted().joined(separator: ","))
     }
     render("panel-stop-everything", scheme: .light) { model in
-        let checkout = model.snapshot.checkouts.first { $0.name == "visual-edits" }!
+        let checkout = model.snapshot.checkouts.first { $0.name == "checkout-flow" }!
         model.expanded = [checkout.id]
         model.arm("all:wt:\(checkout.id):" + checkout.groups.map(\.id).sorted().joined(separator: ","))
     }
@@ -258,7 +258,7 @@ MainActor.assumeIsolated {
         model.expanded = ["activity", "elsewhere"]
     }
     render("panel-light", scheme: .light) { model in
-        model.expanded = [model.snapshot.checkouts.first { $0.name == "visual-edits" }!.id, meadow(model)]
+        model.expanded = [model.snapshot.checkouts.first { $0.name == "checkout-flow" }!.id, storefront(model)]
         model.uncapped = ["worktrees"]
         model.hibernated = PreviewData.hibernated(now: now)
     }
@@ -287,7 +287,7 @@ MainActor.assumeIsolated {
     // Several ports and busy agents in one worktree, and one that needs you.
     render("panel-crowded", scheme: .dark) { model in
         var snapshot = model.snapshot
-        let index = snapshot.checkouts.firstIndex { $0.name == "meadow" }!
+        let index = snapshot.checkouts.firstIndex { $0.name == "storefront" }!
         let base = snapshot.checkouts[index].groups.first { $0.bucket == .stacks }!
         for (offset, port) in [51730, 6006].enumerated() {
             var server = base
@@ -305,7 +305,7 @@ MainActor.assumeIsolated {
         for group in snapshot.checkouts[index].groups.indices where snapshot.checkouts[index].groups[group].agent != nil {
             snapshot.checkouts[index].groups[group].agent?.state = .working
         }
-        let other = snapshot.checkouts.firstIndex { $0.name == "publish-dialog" }!
+        let other = snapshot.checkouts.firstIndex { $0.name == "team-invites" }!
         for group in snapshot.checkouts[other].groups.indices { snapshot.checkouts[other].groups[group].agent?.state = .waiting }
         model.snapshot = snapshot
         model.expanded = [snapshot.checkouts[index].id, snapshot.checkouts[other].id]
@@ -316,6 +316,6 @@ MainActor.assumeIsolated {
     // Read-only sticks in the defaults, so these come last.
     render("panel-read-only", scheme: .dark) { model in
         model.settings.readOnly = true
-        model.expanded = [meadow(model)]
+        model.expanded = [storefront(model)]
     }
 }

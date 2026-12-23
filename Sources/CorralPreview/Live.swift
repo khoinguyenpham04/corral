@@ -254,10 +254,10 @@ func runLive(directory: URL?) -> Int32 {
         if let stop { click(stop.x, stop.y) }
         spin(0.3)
         expect(stopped == ["astro dev :4323"] && model.armed == nil, "a second click there stops that one (\(stopped))")
-        if let row = place(of: "table-color-ui-design", in: window.contentView!) { click(row.x, row.y) }
+        if let row = place(of: "dark-mode", in: window.contentView!) { click(row.x, row.y) }
         spin(0.6)
         picture("12-open")
-        let opened = model.snapshot.checkouts.first { $0.name == "table-color-ui-design" }!.id
+        let opened = model.snapshot.checkouts.first { $0.name == "dark-mode" }!.id
         expect(model.expanded == [opened], "a click on a row opens it")
         expect(place(of: "Show in Finder", in: window.contentView!) != nil, "and shows what's inside")
         if let tab = place(of: "Disk", in: window.contentView!) { click(tab.x, tab.y) }

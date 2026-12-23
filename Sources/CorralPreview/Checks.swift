@@ -47,8 +47,8 @@ func runChecks() -> Int32 {
     // What's checked to begin with: what's finished, and nothing else.
     do {
         let model = fresh()
-        t.equal(Set(names(model.checked)), ["edit-reliability", "admin-dropdown-transition", "comments-page-header", "publish-preview", "calendar-polish"], "what's finished starts checked")
-        t.expect(!model.isChecked(item(model, "epic-sanderson"), in: .tier(.blocked)), "one that can't be moved can't be checked")
+        t.equal(Set(names(model.checked)), ["saved-cart", "cart-drawer", "customer-reviews", "signup-test", "calendar-polish"], "what's finished starts checked")
+        t.expect(!model.isChecked(item(model, "quiet-lovelace"), in: .tier(.blocked)), "one that can't be moved can't be checked")
     }
 
     // The hour over the list goes with what it's about, and words over it stay easy to read.
@@ -88,7 +88,7 @@ func runChecks() -> Int32 {
     // A choice is remembered, across launches, and by path rather than by section.
     do {
         let model = fresh()
-        let reload = item(model, "edit-reliability")
+        let reload = item(model, "saved-cart")
         model.setChecked([reload], false)
         model.setChecked([item(model, "rss-feed")], true)
         let again = CorralSettings(defaults: defaults)
@@ -107,11 +107,11 @@ func runChecks() -> Int32 {
         t.expect(!model.checked.contains { $0.id == reload.id }, "and when it comes back")
 
         // One nobody chose follows its section.
-        let other = before.worktrees.firstIndex { $0.worktree.name == "publish-preview" }!
+        let other = before.worktrees.firstIndex { $0.worktree.name == "signup-test" }!
         var moved = before
         moved.worktrees[other].isStale = true
         model.disk = moved
-        t.expect(!model.checked.contains { $0.worktree.name == "publish-preview" }, "an unchosen worktree that turns unfinished is unchecked")
+        t.expect(!model.checked.contains { $0.worktree.name == "signup-test" }, "an unchosen worktree that turns unfinished is unchecked")
 
         // Something starts running in a checked one: it leaves the list, not the memory.
         let running = DiskReport(worktrees: before.worktrees.filter { $0.worktree.name != "rss-feed" })
@@ -127,7 +127,7 @@ func runChecks() -> Int32 {
     // A yes is about what was there: new work in it takes it back.
     do {
         let model = fresh()
-        let (feed, reload) = (item(model, "rss-feed"), item(model, "edit-reliability"))
+        let (feed, reload) = (item(model, "rss-feed"), item(model, "saved-cart"))
         model.setChecked([feed], true)
         model.setChecked([reload], false)
         model.setChecked([reload], true)
@@ -248,7 +248,7 @@ func runChecks() -> Int32 {
         model.pressDelete(model.savedCopies[2])
         let before = model.list
         var report = model.disk!
-        report.worktrees.removeAll { $0.worktree.name == "admin-dropdown-transition" }
+        report.worktrees.removeAll { $0.worktree.name == "cart-drawer" }
         report.worktrees[0].usage?.freeable = 1
         model.disk = report
         t.expect(model.list == before, "nothing moves while a button waits for its second click")
@@ -276,14 +276,14 @@ func runChecks() -> Int32 {
     do {
         let model = fresh()
         func finished() -> [String] { model.list.sections[0].items.map(\.worktree.name) }
-        t.equal(finished(), ["edit-reliability", "publish-preview", "admin-dropdown-transition", "comments-page-header", "calendar-polish"], "biggest first, whichever repository")
+        t.equal(finished(), ["saved-cart", "signup-test", "cart-drawer", "customer-reviews", "calendar-polish"], "biggest first, whichever repository")
         model.sort(by: .touched)
-        t.equal(finished(), ["comments-page-header", "edit-reliability", "admin-dropdown-transition", "publish-preview", "calendar-polish"], "longest unedited first")
+        t.equal(finished(), ["customer-reviews", "saved-cart", "cart-drawer", "signup-test", "calendar-polish"], "longest unedited first")
         t.expect(model.list.entries.contains { if case .row(_, _, _, dated: true) = $0 { true } else { false } }, "and rows say when that was")
         model.sort(by: .repository)
-        t.equal(finished(), ["edit-reliability", "admin-dropdown-transition", "comments-page-header", "publish-preview", "calendar-polish"], "repositories together")
+        t.equal(finished(), ["signup-test", "calendar-polish", "saved-cart", "cart-drawer", "customer-reviews"], "repositories together")
         model.sort(by: .name)
-        t.equal(finished(), ["admin-dropdown-transition", "comments-page-header", "publish-preview", "edit-reliability", "calendar-polish"], "by what they're called")
+        t.equal(finished(), ["cart-drawer", "customer-reviews", "signup-test", "saved-cart", "calendar-polish"], "by what they're called")
         t.equal(CorralSettings(defaults: defaults).diskSort, .name, "the order is remembered")
     }
 
@@ -291,7 +291,7 @@ func runChecks() -> Int32 {
     do {
         let model = fresh()
         t.expect(model.list.entries.allSatisfy { if case .row(_, _, nil, _) = $0 { false } else { true } }, "with several repositories every row names its own")
-        let one = DiskReport(worktrees: model.disk!.worktrees.filter { $0.worktree.repoName == "studio" })
+        let one = DiskReport(worktrees: model.disk!.worktrees.filter { $0.worktree.repoName == "dashboard" })
         model.disk = one
         t.expect(model.list.entries.allSatisfy { if case .row(_, _, .some, _) = $0 { false } else { true } }, "with one, none does")
         let heights = model.list.entries.compactMap { if case .row(_, .tier(.finished), _, _) = $0 { $0.height } else { nil } }
@@ -319,10 +319,10 @@ func runChecks() -> Int32 {
         model.savedCopies = PreviewData.savedCopies(now: now)
         t.expect(!model.list.isOpen(.tier(.blocked)), "what can't be moved starts folded")
         model.query = "CHANGELOG"
-        t.equal(rows(model.list), ["epic-sanderson"], "finds a title in a folded section, whatever the case")
-        model.query = "studio publish"
-        t.equal(rows(model.list), ["publish-preview"], "every word has to match, in any field")
-        model.query = "noah/rss"
+        t.equal(rows(model.list), ["quiet-lovelace"], "finds a title in a folded section, whatever the case")
+        model.query = "dashboard signup"
+        t.equal(rows(model.list), ["signup-test"], "every word has to match, in any field")
+        model.query = "feat/rss"
         t.equal(rows(model.list), ["rss-feed"], "finds a branch")
         model.query = "カレンダー"
         t.equal(rows(model.list), ["calendar-polish"], "in any script")
@@ -384,14 +384,14 @@ func runChecks() -> Int32 {
         let model = fresh()
         let said = Dictionary(model.disk!.worktrees.map { ($0.worktree.name, $0.reason(now: now)) }, uniquingKeysWith: { first, _ in first })
         t.equal(said["rss-feed"], "40 uncommitted files", "nothing committed")
-        t.equal(said["sync-blog-demos"], "3 commits and 2 files not in main", "both at once")
-        t.equal(said["playground-toolbar"], "2 uncommitted files", "files left over")
-        t.equal(said["admin-dropdown-transition"], .some(nil), "a tool's own file isn't work")
-        t.equal(said["image-toolbar"], "Changed recently", "changed since Corral looked")
-        t.equal(said["marketing-template"], "Edited 7 h ago", "edited today")
+        t.equal(said["product-search"], "3 commits and 2 files not in main", "both at once")
+        t.equal(said["size-guide"], "2 uncommitted files", "files left over")
+        t.equal(said["cart-drawer"], .some(nil), "a tool's own file isn't work")
+        t.equal(said["image-zoom"], "Changed recently", "changed since Corral looked")
+        t.equal(said["holiday-sale"], "Edited 7 h ago", "edited today")
         t.equal(said["theme-tokens"], "No main branch", "nothing to compare with")
         t.equal(said["search-rebase"], "Rebase in progress", "in the middle of something")
-        t.equal(said["epic-sanderson"], "In use by zsh", "in use")
+        t.equal(said["quiet-lovelace"], "In use by zsh", "in use")
         for one in model.disk!.worktrees { t.equal(one.reason(now: now) == nil, one.tier(now: now) == .finished, "only a finished one says nothing: \(one.worktree.name)") }
 
         let some = DiskText.result(moved: 3, kept: [("docs", "zsh is running in it.")], asked: 4)
@@ -402,9 +402,9 @@ func runChecks() -> Int32 {
         t.expect(DiskText.result(moved: 1, kept: [], asked: 1).detail == nil, "with nothing to add")
         t.equal(DiskText.result(moved: 0, kept: [("docs", "It's locked.")], asked: 1).message, "Nothing was moved", "none of it")
 
-        t.equal(DiskText.commits(of: item(model, "sync-blog-demos")), "3 commits stay on its branch", "a review says where commits stay")
-        t.expect(DiskText.commits(of: item(model, "edit-reliability")) == nil, "and nothing when main has them")
-        var detached = item(model, "sync-blog-demos")
+        t.equal(DiskText.commits(of: item(model, "product-search")), "3 commits stay on its branch", "a review says where commits stay")
+        t.expect(DiskText.commits(of: item(model, "saved-cart")) == nil, "and nothing when main has them")
+        var detached = item(model, "product-search")
         detached.worktree.branch = nil
         t.equal(DiskText.commits(of: detached), "3 commits not in main", "without promising a branch it isn't on")
     }
@@ -470,7 +470,7 @@ func runChecks() -> Int32 {
         t.equal(chrome(model, model.list.height), expected, "with every section open")
         model.opened = Set(model.list.blocked.map(\.id))
         t.equal(chrome(model, model.list.height), expected, "and what can't be moved saying why")
-        model.query = "studio"
+        model.query = "dashboard"
         t.equal(chrome(model, model.list.height), expected, "while searching")
         model.query = ""
         model.open(CleanUpReview(rows: (model.list.finished + model.list.unfinished).map { CleanUpReview.Row(item: $0) }, openedAt: now))
@@ -483,7 +483,7 @@ func runChecks() -> Int32 {
     do {
         let holds: [Hold] = [
             .unsavedCommits(2), .inUse("zsh"), .inUse("Fix the flaky publish test on the CI runners"), .hibernated, .locked, .submodules, .busy("cherry-pick"),
-            .nested("/Users/someone/Developer/meadow/.claude/worktrees/table-color/packages/theme"), .unchecked, .unreadable, .untrackable, .tooBigToSave(212 << 20),
+            .nested("/Users/someone/Developer/storefront/.claude/worktrees/dark-mode/packages/theme"), .unchecked, .unreadable, .untrackable, .tooBigToSave(212 << 20),
         ]
         let sample = fresh().disk!.worktrees[0]
         for reason in holds.map(\.reason) {
@@ -504,13 +504,13 @@ func runChecks() -> Int32 {
         var opened: [String] = []
         model.actions.openTerminal = { opened.append($0) }
         model.toggleSection(.tier(.blocked))
-        let detached = item(model, "review-pr3582")
+        let detached = item(model, "review-pr128")
         while model.cursor != detached.id { _ = model.press(.down) }
         let closed = model.list.height
         t.expect(model.press(.enter) && model.opened == [detached.id], "Return opens the row")
         t.expect(model.list.height > closed + 40, "and the list has room for what's under it")
         t.expect(model.press(.down) && model.cursor == "help:" + detached.id, "Down goes to its buttons")
-        t.expect(model.press(.space) && fixed == ["branch review-pr3582"], "Space presses the first, which makes a branch: \(fixed)")
+        t.expect(model.press(.space) && fixed == ["branch review-pr128"], "Space presses the first, which makes a branch: \(fixed)")
         t.expect(model.press(.right) && model.press(.enter) && opened == [detached.worktree.path], "Right goes to the next")
         _ = model.press(.right)
         _ = model.press(.right)
