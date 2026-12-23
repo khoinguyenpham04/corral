@@ -49,7 +49,11 @@ struct WorktreeRow: View {
                 HStack(spacing: 0) {
                     Chevron(open: open).frame(width: Metrics.textInset, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(checkout.name).font(Typeface.title).foregroundStyle(palette.text).frame(height: Metrics.titleLine)
+                        HStack(spacing: 6) {
+                            Text(checkout.name).font(Typeface.title).foregroundStyle(palette.text)
+                            if !open, checkout.agents.contains(where: { $0.agent?.state == .working }) { WorkingStar() }
+                        }
+                        .frame(height: Metrics.titleLine)
                         if isTall {
                             Text(state?.text ?? "").font(Typeface.detail).foregroundStyle(state?.color ?? palette.text2).frame(height: Metrics.detailLine)
                         }
@@ -248,7 +252,11 @@ struct GroupItem: View {
             Text(policy == .hibernate ? "Hibernating…" : "Stopping…")
         } else if let agent = group.agent {
             switch agent.state {
-            case .working: Text("Working")
+            case .working:
+                HStack(spacing: 5) {
+                    WorkingStar()
+                    Text("Working")
+                }
             case .waiting: Text("Needs you").foregroundStyle(palette.mango)
             case .idle: Text(Format.idle(agent.idleFor(now: model.now)))
             }
@@ -266,7 +274,7 @@ struct GroupItem: View {
         switch policy {
         case .hibernate:
             if model.canAct, model.canHibernate(group), hovering || model.isIdle(group) {
-                IconButton(symbol: "moon.fill", help: "Hibernate it. It stops, and you can wake it later.", filled: true) { model.actions.hibernate([group]) }
+                IconButton(symbol: "moon.fill", help: "Hibernate it. It stops, and you can wake it later.", filled: true, tint: palette.moon) { model.actions.hibernate([group]) }
             }
         case .stop:
             if model.canAct, hovering || model.armed == group.id {
@@ -301,6 +309,13 @@ struct GroupItem: View {
         if group.processes.count > 6 { lines.append("and \(group.processes.count - 6) more") }
         return lines.joined(separator: "\n")
     }
+}
+
+/// Corral's star, where an agent is working right now.
+struct WorkingStar: View {
+    @Environment(\.palette) private var palette
+
+    var body: some View { Star().fill(palette.ember).frame(width: 9, height: 9).accessibilityLabel("Working") }
 }
 
 /// ✕, then a coral "Stop?" that takes the second click where the first one was.

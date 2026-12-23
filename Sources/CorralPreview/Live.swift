@@ -36,6 +36,7 @@ func runLive(directory: URL?) -> Int32 {
         if !condition { failed += 1 }
     }
     let window = panelWindow(model)
+    model.isShown = true
     func spin(_ seconds: Double) {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end { RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.02))) }
@@ -259,6 +260,9 @@ func runLive(directory: URL?) -> Int32 {
         let opened = model.snapshot.checkouts.first { $0.name == "table-color-ui-design" }!.id
         expect(model.expanded == [opened], "a click on a row opens it")
         expect(place(of: "Show in Finder", in: window.contentView!) != nil, "and shows what's inside")
+        if let tab = place(of: "Disk", in: window.contentView!) { click(tab.x, tab.y) }
+        spin(0.3)
+        expect(model.tab == .disk, "a click on a tab gets there, over the sky")
     } else {
         print("– not checked: clicks on the Memory tab")
     }

@@ -66,10 +66,11 @@ struct MemoryControls: View {
         let leaked = model.leakedServers.filter { !model.stopping.contains($0.id) }
         let idle = model.idleAgents
         if model.canAct {
-            // What each frees goes when both don't fit on the line.
+            // The moon goes first when both don't fit on the line, and then what each frees.
             ViewThatFits(in: .horizontal) {
-                buttons(leaked, idle, sized: true)
-                buttons(leaked, idle, sized: false)
+                buttons(leaked, idle, sized: true, moon: true)
+                buttons(leaked, idle, sized: true, moon: false)
+                buttons(leaked, idle, sized: false, moon: true)
             }
             .animation(Motion.swap, value: leaked.map(\.id))
             .animation(Motion.swap, value: idle.map(\.id))
@@ -78,7 +79,7 @@ struct MemoryControls: View {
         }
     }
 
-    private func buttons(_ leaked: [ProcessGroup], _ idle: [ProcessGroup], sized: Bool) -> some View {
+    private func buttons(_ leaked: [ProcessGroup], _ idle: [ProcessGroup], sized: Bool, moon: Bool) -> some View {
         ButtonRow(isFooter: true) {
             if !leaked.isEmpty {
                 let it = leaked.count == 1 ? "it" : "them"
@@ -98,7 +99,7 @@ struct MemoryControls: View {
             }
             if !idle.isEmpty {
                 Button { model.actions.hibernate(idle) } label: {
-                    CapsuleLabel(title: "Hibernate \(idle.count) idle", amount: sized ? Format.bytes(idle.reduce(0) { $0 + $1.memory }) : nil)
+                    CapsuleLabel(symbol: moon ? "moon.fill" : nil, title: "Hibernate \(idle.count) idle", amount: sized ? Format.bytes(idle.reduce(0) { $0 + $1.memory }) : nil)
                 }
                 .buttonStyle(CapsuleStyle(kind: model.armed == nil ? .primary : .quiet, fills: true))
                 .help("Stops \(Format.names(idle.map(\.displayTitle), limit: 3)) and frees their memory. You can wake them later.")

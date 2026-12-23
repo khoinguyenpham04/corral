@@ -9,10 +9,12 @@ struct AppIcon: View {
     @Environment(\.palette) private var palette
     fileprivate let path: String?
     private let symbol: String
+    private var bucket: Bucket?
 
     init(_ group: ProcessGroup) {
         let (apps, symbol) = Self.look(of: group)
         self.init(apps: apps, symbol: symbol)
+        bucket = group.bucket
     }
 
     init(_ harness: Harness) { self.init(apps: Self.apps(of: harness), symbol: "terminal") }
@@ -34,11 +36,21 @@ struct AppIcon: View {
                 // frame's.
                 Image(nsImage: image).resizable().frame(width: Icons.side, height: Icons.side)
             } else {
-                Image(systemName: symbol).font(.system(size: 11.5, weight: .medium)).foregroundStyle(palette.text2)
+                Image(systemName: symbol).font(.system(size: 11.5, weight: .medium)).foregroundStyle(tint)
             }
         }
         .frame(width: Metrics.icon, height: Metrics.icon)
         .accessibilityHidden(true)
+    }
+
+    /// Servers, builds and leaks each have a colour.
+    private var tint: Color {
+        switch bucket {
+        case .stacks: palette.mango
+        case .build: palette.build
+        case .leaked: palette.coral
+        default: palette.text2
+        }
     }
 
     private static func look(of group: ProcessGroup) -> (apps: [String], symbol: String) {

@@ -172,7 +172,10 @@ struct HeaderView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("Corral").font(Typeface.wordmark()).foregroundStyle(palette.text).padding(.leading, -Typeface.wordmarkBearing)
+                HStack(spacing: 7) {
+                    Star().fill(palette.ember).frame(width: 13, height: 13).accessibilityHidden(true)
+                    Text("Corral").font(Typeface.wordmark()).foregroundStyle(palette.text)
+                }
                 Spacer(minLength: 0)
                 TabStrip(model: model)
                 MoreMenu(model: model)
@@ -180,12 +183,30 @@ struct HeaderView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 figure
                 Spacer(minLength: 0)
-                aside.font(Typeface.body.monospacedDigit()).lineLimit(1)
+                if let aside {
+                    Text(aside.text).font(Typeface.body.monospacedDigit()).foregroundStyle(aside.isWarning ? palette.mango : palette.text2).lineLimit(1).help(aside.help)
+                }
             }
         }
         .padding(.horizontal, Metrics.inset)
         .padding(.top, 14)
         .padding(.bottom, 6)
+        .background(alignment: .topLeading) { SkyView(sky: Sky(hour: model.hour, words: words), isPicture: !model.scrolls, isShown: model.isShown) }
+    }
+
+    /// Where the words beside the figure are, for the sky to leave them room.
+    var words: [CGRect] {
+        // To the next few points, so a digit more or less doesn't move the light.
+        let steady = { (width: CGFloat) in (width / 8).rounded(.up) * 8 }
+        let (bytes, text, of) = fact
+        let parts = text.split(separator: " ").map(String.init)
+        let figure = Typeface.width(parts[0], .monospacedDigitSystemFont(ofSize: 40, weight: .light)), unit = Typeface.width("\(parts[1]) \(of)", .systemFont(ofSize: 15))
+        var words = [CGRect(x: Metrics.inset, y: 74, width: bytes == nil ? 112 : steady(figure + unit), height: 20)]
+        if let aside {
+            let width = steady(Typeface.width(aside.text, .monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)))
+            words.append(CGRect(x: Metrics.panelWidth - Metrics.inset - width, y: 78, width: width, height: 16))
+        }
+        return words
     }
 
     /// "15.2 GB in worktrees", "10.4 GB in idle worktrees", "3.8 GB selected". It rolls from one
@@ -247,24 +268,25 @@ struct HeaderView: View {
 
     /// What to know beside it: that memory is short, that a review leaves files behind, or how much
     /// room the disk has left.
-    @ViewBuilder private var aside: some View {
-        if model.tab == .memory {
-            if let label = model.snapshot.system.pressure.label { Text(label).foregroundStyle(palette.mango) }
-        } else if let review = model.review, model.cleaning == nil, review.height > model.maxListHeight, let unsaved = DiskText.unsaved(review) {
+    var aside: (text: String, isWarning: Bool, help: String)? {
+        if model.tab == .memory { return model.snapshot.system.pressure.label.map { ($0, true, "") } }
+        if let review = model.review, model.cleaning == nil, review.height > model.maxListHeight, let unsaved = DiskText.unsaved(review) {
             // The rows say it too, but in a long list they may be out of sight.
-            Text(unsaved).foregroundStyle(palette.mango).help("Large files that git ignores. They stay in the Trash until you empty it.")
-        } else if let volume = model.volume, !isDiskEmpty {
-            Text("\(Format.disk(volume.available)) free").foregroundStyle(volume.isLow ? palette.mango : palette.text2).help("Of \(Format.disk(volume.total))")
+            return (unsaved, true, "Large files that git ignores. They stay in the Trash until you empty it.")
         }
+        guard let volume = model.volume, !isDiskEmpty else { return nil }
+        return ("\(Format.disk(volume.available)) free", volume.isLow, "Of \(Format.disk(volume.total))")
     }
 }
 
 /// Settings, updates and quitting: what's about Corral rather than the list.
 private struct MoreMenu: View {
+    @Environment(\.palette) private var palette
     let model: PanelModel
 
     var body: some View {
         IconButton(symbol: "ellipsis", help: "More", filled: true, size: Metrics.control) { model.opensMenu = .more }
+            .background(Circle().fill(palette.shade))
             .keyRing(model.stop == .more)
             .popUpMenu(.more, model: model) {
                 [
@@ -295,6 +317,7 @@ struct TabStrip: View {
         .padding(2)
         .background { Capsule().fill(palette.selected).matchedGeometryEffect(id: model.tab, in: selection, isSource: false) }
         .background(Capsule().fill(palette.control))
+        .background(Capsule().fill(palette.shade))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("View")
     }

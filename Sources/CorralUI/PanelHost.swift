@@ -17,7 +17,7 @@ public struct PanelHost: View {
     public var body: some View {
         VStack(spacing: 0) {
             PanelView(model: model)
-                .shadow(color: .black.opacity(0.42), radius: 26, y: 14)
+                .panelShadow(.black.opacity(0.42), radius: 26, y: 14)
                 .scaleEffect(appeared ? 1 : 0.975, anchor: .top)
                 .opacity(appeared ? 1 : 0)
                 .padding(PanelHost.shadowPadding)
@@ -31,5 +31,13 @@ public struct PanelHost: View {
             appeared = false
             withAnimation(.spring(response: 0.26, dampingFraction: 0.9)) { appeared = true }
         }
+    }
+}
+
+extension View {
+    /// The panel's shadow, thrown by its outline: thrown by what's in it, it would be drawn again
+    /// every time the sky moves.
+    public func panelShadow(_ color: Color, radius: CGFloat, y: CGFloat) -> some View {
+        background { RoundedRectangle(cornerRadius: Metrics.corner, style: .continuous).inset(by: 1).fill(.black).shadow(color: color, radius: radius, y: y) }
     }
 }

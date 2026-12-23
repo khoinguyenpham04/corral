@@ -51,6 +51,40 @@ func runChecks() -> Int32 {
         t.expect(!model.isChecked(item(model, "epic-sanderson"), in: .tier(.blocked)), "one that can't be moved can't be checked")
     }
 
+    // The hour over the list goes with what it's about, and words over it stay easy to read.
+    do {
+        let model = fresh()
+        var skies: [String: Double] = [:]
+        func look(_ name: String) {
+            for isDark in [true, false] { skies["\(name), \(isDark ? "dark" : "light")"] = model.headerContrast(isDark: isDark) }
+        }
+        model.volume = VolumeSpace(available: 61 << 30, total: 994 << 30, device: 1)
+        look("night")
+        model.volume = VolumeSpace(available: 18 << 30, total: 494 << 30, device: 1)
+        look("night on a full disk")
+        model.open(CleanUpReview(rows: model.checked.map { CleanUpReview.Row(item: $0) }, openedAt: now.addingTimeInterval(-60)))
+        for row in model.review!.rows { model.finish(row.id, PreviewData.check(row.item)) }
+        model.startCleaning()
+        look("dawn")
+        for row in model.review!.rows.dropLast() { model.finishMoving(row.id, kept: nil) }
+        look("sunrise")
+        model.tab = .memory
+        model.snapshot = PreviewData.snapshot(now: now)
+        look("sunset")
+        model.snapshot.system.pressure = .warning
+        look("red")
+        model.snapshot.system.pressure = .critical
+        look("deep red")
+        model.snapshot = Snapshot.empty
+        model.snapshot.takenAt = now
+        look("dusk")
+        for (name, contrast) in skies.sorted(by: { $0.key < $1.key }) {
+            t.expect(contrast >= 4.5, "words are easy to read over \(name): \((contrast * 10).rounded() / 10)")
+        }
+        t.equal(skies.count, 16, "every sky was looked at")
+        t.expect(PanelModel.buttonContrast >= 4.5, "words are easy to read on the main button: \((PanelModel.buttonContrast * 10).rounded() / 10)")
+    }
+
     // A choice is remembered, across launches, and by path rather than by section.
     do {
         let model = fresh()

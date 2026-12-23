@@ -46,7 +46,7 @@ struct DesignTests {
         #expect(try lines(matching: #""[^"]*[A-Za-z]'(s|t|re|ll|ve|d|m)\b"#) == [])
     }
 
-    /// Flat colour only, no sparkles, and nothing set in capitals.
+    /// Flat colour only, as the sky's pixels are too, no sparkles, and nothing set in capitals.
     @Test func decoratesNothing() throws {
         #expect(try lines(matching: #"(Linear|Radial|Angular|Elliptical|Mesh)Gradient|\.blur\(|\.repeatForever|sparkle(s)?""#) == [])
         #expect(try lines(matching: #"textCase\(\.uppercase\)|[sS]mallCaps"#) == [])

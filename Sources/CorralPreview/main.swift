@@ -20,7 +20,7 @@ func render(_ name: String, scheme: ColorScheme, configure: (PanelModel) -> Void
     configure(model)
     let backdrop = scheme == .dark ? Color(white: 0.09) : Color(white: 0.86)
     let view = PanelView(model: model)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.22), radius: 28, y: 14)
+        .panelShadow(.black.opacity(scheme == .dark ? 0.6 : 0.22), radius: 28, y: 14)
         .padding(36)
         .background(backdrop)
         .environment(\.colorScheme, scheme)

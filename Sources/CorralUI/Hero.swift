@@ -1,10 +1,11 @@
 import CorralCore
 import SwiftUI
 
-/// The README's hero image: the panel open under Corral's menu bar icon, in the middle of an
-/// ember desktop. CorralPreview renders it, and docs/hero.png is a copy.
+/// The README's hero image: the panel open under Corral's menu bar icon, with the sun setting on
+/// the desktop. CorralPreview renders it, and docs/hero.png is a copy.
 public struct HeroScene: View {
-    public static let size = CGSize(width: 980, height: 740)
+    /// As wide as GitHub shows it, so its pixels stay sharp.
+    public static let size = CGSize(width: 830, height: 720)
 
     let model: PanelModel
 
@@ -14,11 +15,16 @@ public struct HeroScene: View {
 
     public var body: some View {
         ZStack(alignment: .topLeading) {
-            Palette.dark.ember
+            Palette.dark.panel
+            // No stars behind the menu bar.
+            SkyView(
+                sky: Sky(hour: .sunset, words: [CGRect(x: 0, y: 0, width: Self.size.width, height: MenuBarStrip.height + 4)]),
+                stage: Stage(size: Self.size, pixel: 4, sun: CGPoint(x: 704, y: 548), scale: 3.4)
+            )
             MenuBarStrip()
             PanelView(model: model)
                 .fixedSize()
-                .shadow(color: .black.opacity(0.35), radius: 30, y: 16)
+                .panelShadow(.black.opacity(0.45), radius: 30, y: 16)
                 .padding(.top, MenuBarStrip.height + 7)
                 .padding(.leading, (Self.size.width - Metrics.panelWidth) / 2)
         }
@@ -79,7 +85,7 @@ struct CorralGlyph: View {
 }
 
 /// The four-point star in Corral's mark.
-private struct Star: Shape {
+struct Star: Shape {
     func path(in rect: CGRect) -> Path {
         let c = CGPoint(x: rect.midX, y: rect.midY)
         let (w, h) = (rect.width / 2, rect.height / 2)
@@ -110,6 +116,11 @@ public struct InstallerBackground: View {
         let palette = Palette.dark
         ZStack {
             palette.panel
+            // No stars between the words at the top.
+            SkyView(
+                sky: Sky(hour: .sunset, words: [CGRect(x: 180, y: 36, width: 300, height: 52)]),
+                stage: Stage(size: Self.size, pixel: 2, sun: CGPoint(x: 330, y: 312), scale: 1.9)
+            )
 
             Text("Drag Corral to Applications")
                 .font(.system(size: 20, weight: .medium))
@@ -118,7 +129,7 @@ public struct InstallerBackground: View {
 
             // From one icon to the other.
             Arrow()
-                .stroke(palette.ember, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .stroke(palette.text, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .frame(width: 120, height: 14)
                 .position(x: Self.size.width / 2, y: Self.iconCenters.app.y - 4)
 

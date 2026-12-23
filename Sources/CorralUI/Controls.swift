@@ -41,11 +41,11 @@ private struct CapsuleBody: View {
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(foreground)
-            .padding(.horizontal, small ? 10 : 13)
+            .padding(.horizontal, small ? 10 : EveningFill.end)
             .frame(maxWidth: fills ? .infinity : nil)
             .frame(height: small ? Metrics.smallControl : Metrics.control)
             .background {
-                Capsule().fill(fill)
+                fill
                 // The same again under the pointer, so light and dark both answer.
                 Capsule().fill(kind == .primary || kind == .danger ? Color.white.opacity(0.12) : palette.hover).opacity(hovering ? 1 : 0)
             }
@@ -66,12 +66,11 @@ private struct CapsuleBody: View {
         }
     }
 
-    private var fill: Color {
-        guard isEnabled else { return palette.control }
-        return switch kind {
-        case .primary: palette.ember
-        case .danger: palette.coralFill
-        case .quiet: palette.control
+    @ViewBuilder private var fill: some View {
+        switch kind {
+        case .primary where isEnabled: EveningFill().clipShape(Capsule())
+        case .danger where isEnabled: Capsule().fill(palette.coralFill)
+        default: Capsule().fill(palette.control)
         }
     }
 }
@@ -116,11 +115,13 @@ struct SteadyLabel: View {
 
 /// A button's words, and the size they're about.
 struct CapsuleLabel: View {
+    var symbol: String?
     let title: String
     var amount: String?
 
     var body: some View {
         HStack(spacing: 6) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 10)) }
             Text(title)
             if let amount { Text(amount).fontWeight(.regular) }
         }
@@ -172,6 +173,8 @@ struct IconButton: View {
     let symbol: String
     let help: String
     var filled = false
+    /// Its colour, when that says something.
+    var tint: Color?
     var size = Metrics.smallControl
     let action: () -> Void
     @State private var hovering = false
@@ -180,9 +183,13 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size < Metrics.control ? 10 : 11.5, weight: .semibold))
-                .foregroundStyle(hovering ? palette.text : palette.text2)
+                .foregroundStyle(tint ?? (hovering ? palette.text : palette.text2))
                 .frame(width: size, height: size)
-                .background(Circle().fill(filled || hovering ? palette.control : .clear))
+                .background {
+                    Circle().fill(filled || hovering ? palette.control : .clear)
+                    // One that's always filled fills once more under the pointer, like a capsule.
+                    Circle().fill(palette.hover).opacity(filled && hovering ? 1 : 0)
+                }
                 .contentShape(Circle())
         }
         .buttonStyle(Pressable())
@@ -195,6 +202,7 @@ struct IconButton: View {
 
 /// How many agents in a worktree are idle enough to hibernate. Click to hibernate them.
 struct MoonButton: View {
+    @Environment(\.palette) private var palette
     let count: Int
     let help: String
     let action: () -> Void
@@ -202,7 +210,7 @@ struct MoonButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: "moon.fill").font(.system(size: 9))
+                Image(systemName: "moon.fill").font(.system(size: 9)).foregroundStyle(palette.moon)
                 Text(count.formatted()).monospacedDigit()
             }
         }

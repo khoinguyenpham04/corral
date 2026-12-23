@@ -68,6 +68,7 @@ func runBench() {
         let report = PreviewData.disk(count: count, now: start)
         let snapshot = PreviewData.snapshot(now: start)
         let window = panelWindow(model)
+        model.isShown = true
 
         func show() -> Double {
             let began = CACurrentMediaTime()

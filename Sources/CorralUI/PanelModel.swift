@@ -84,6 +84,8 @@ public final class PanelModel {
     public var scrolls = true
     /// Bumped each time the panel opens.
     public var openCount = 0
+    /// The panel is on screen, so its sky moves.
+    public var isShown = false
     /// The Stop button waiting for its second click. Only one is armed at a time.
     public private(set) var armed: String? {
         didSet { if armed == nil, isBehind { layOut() } }
@@ -227,6 +229,20 @@ public final class PanelModel {
     public func leakedOnly(_ checkout: Checkout) -> [ProcessGroup] {
         guard checkout.groups.allSatisfy({ $0.bucket == .leaked }) else { return [] }
         return checkout.groups.filter { !settings.keptServers.contains($0.id) }
+    }
+
+    /// What time it is over the list.
+    var hour: Sky.Hour {
+        if tab == .disk {
+            // The sun comes up with every worktree that goes, and stays while the footer says so.
+            if let cleaning { return .dawn(Float(cleaning.done) / Float(max(1, cleaning.total))) }
+            if case .putBack = toast?.action { return .dawn(1) }
+            return .night
+        }
+        // Night falls on agents that were just hibernated.
+        if case .wake = toast?.action { return .night }
+        if snapshot.system.pressure != .normal { return .red }
+        return snapshot.checkouts.isEmpty && snapshot.takenAt != .distantPast ? .dusk : .sunset
     }
 
     enum Page {

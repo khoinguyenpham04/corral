@@ -70,6 +70,7 @@ final class PanelController {
         isVisible = true
         onVisibilityChange(true)
         model.openCount += 1
+        model.isShown = true
         panel.alphaValue = 1
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -91,6 +92,7 @@ final class PanelController {
             MainActor.assumeIsolated {
                 guard let self, !self.isVisible else { return }
                 self.panel.orderOut(nil)
+                self.model.isShown = false
             }
         }
     }
