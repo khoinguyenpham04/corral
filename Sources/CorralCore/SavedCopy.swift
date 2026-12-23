@@ -226,6 +226,8 @@ public struct SavedCopies: Sendable {
     struct Manifest: Codable {
         var copy: SavedCopy
         var index = SavedIndex()
+        /// A newer Corral wrote down what's staged in some way this one doesn't know.
+        var isIndexUnreadable = false
 
         enum CodingKeys: String, CodingKey { case index }
 
@@ -236,7 +238,9 @@ public struct SavedCopies: Sendable {
 
         init(from decoder: Decoder) throws {
             copy = try SavedCopy(from: decoder)
-            index = (try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(SavedIndex.self, forKey: .index)) ?? SavedIndex()
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            guard container.contains(.index) else { return }
+            if let read = try? container.decode(SavedIndex.self, forKey: .index) { index = read } else { isIndexUnreadable = true }
         }
 
         func encode(to encoder: Encoder) throws {
@@ -453,20 +457,44 @@ public struct SavedCopies: Sendable {
 
     /// Lets go of the copy of a worktree that's back at `path`, once everything in the copy is
     /// there. In the folder that moved, files may have changed since it came back; a copy of it
-    /// that Finder made, or is still making, has to match.
-    func letGo(_ name: String, backAt path: String, isOriginal: Bool) {
-        guard let place = location(name) else { return }
+    /// that Finder made, or is still making, has to match. False when some of what the copy
+    /// lists isn't there.
+    @discardableResult
+    func letGo(_ name: String, backAt path: String, isOriginal: Bool) -> Bool {
+        guard let place = location(name) else { return true }
         guard Found.at(place) == .folder else {
             // Never finished, so the worktree never moved.
             discard(name)
-            return
+            return true
         }
-        guard let manifest = manifest(name) else { return }
+        guard let manifest = manifest(name) else { return true }
         let isWhole = manifest.copy.plan.files.allSatisfy { file in
             guard let stamp = Found.at(path + "/" + file.path).stamp else { return false }
             return isOriginal || stamp.matches(file)
         }
-        if isWhole { discard(name) }
+        if isWhole, isOriginal || !manifest.isIndexUnreadable, holdsNothingElse(manifest, in: place, backAt: path, isOriginal: isOriginal) { discard(name) }
+        return isWhole
+    }
+
+    /// Whether what's in a copy's folder besides what its manifest lists is at `path` too.
+    /// There's more when a last look was cut short after copying a file, or when someone put
+    /// something there themselves.
+    private func holdsNothingElse(_ manifest: Manifest, in place: String, backAt path: String, isOriginal: Bool) -> Bool {
+        let staged = Set(manifest.index.entries.filter(\.isKept).map(\.place))
+        return Self.files(in: place).allSatisfy { file in
+            if file == "manifest.json" || staged.contains(file) || Paths.name(file) == ".DS_Store" { return true }
+            if file.hasPrefix("files/") {
+                let there = path + "/" + file.dropFirst("files/".count)
+                return isOriginal ? Found.at(there).stamp != nil : FileManager.default.contentsEqual(atPath: place + "/" + file, andPath: there)
+            }
+            // Half of a last look, and the index it was about is back.
+            return isOriginal && (["incoming", "manifest.new", "objects"].contains(file) || file.hasPrefix("staged/") || file.hasPrefix("conflict-"))
+        }
+    }
+
+    /// Every file and link in a folder and below, relative to it.
+    static func files(in folder: String) -> [String] {
+        (FileManager.default.enumerator(atPath: folder)?.compactMap { $0 as? String } ?? []).filter { Found.at(folder + "/" + $0) != .folder }
     }
 
     /// Whether a copy holds everything in `staged`, so an index with just that has nothing more.

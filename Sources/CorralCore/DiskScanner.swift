@@ -181,7 +181,7 @@ public enum DiskScanner {
             let inModules = sizes && folder.path.hasSuffix("/node_modules")
             return listing.folders.map { name in
                 Folder(
-                    path: folder.path + "/" + name, counts: folder.counts && !name.hasPrefix(".") && !EditTracker.ignoredNames.contains(name),
+                    path: folder.path + "/" + name, counts: folder.counts && !DiskScanner.isToolFolder(name),
                     isStore: inModules && (name == ".pnpm" || name == ".bun")
                 )
             }
@@ -206,6 +206,12 @@ public enum DiskScanner {
             usage.sampled = true
             return packages.filter { DiskScanner.builds($0.path) }
         }
+    }
+
+    /// Folders whose files tools write, so they don't say when someone last worked there. Other
+    /// folders starting with a dot count: people and agents keep notes in those.
+    static func isToolFolder(_ name: String) -> Bool {
+        [".git", ".wrangler", ".idea"].contains(name) || EditTracker.ignoredNames.contains(name) || SavePlan.rebuiltFolders.contains(name)
     }
 
     /// Whether a package in pnpm's or bun's folder (`name@version`, holding

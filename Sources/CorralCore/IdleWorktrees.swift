@@ -25,11 +25,20 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
     public var manager: String?
     /// What the agent session that worked in it was called, when its harness keeps titles on disk.
     public var title: String?
+    /// Its path as the file system has it, when git wrote it down some other way: through a
+    /// symlink, or in other capitals. Running processes say they're in that one.
+    public var realPath: String?
 
     public var id: String { path }
 
     /// What to call it everywhere: its session's title, or its folder's name.
     public var label: String { title ?? name }
+
+    /// Every path something in it may say it's at.
+    var places: [String] { [path] + (realPath.map { [$0] } ?? []) }
+
+    /// Whether one of these checkouts is this worktree.
+    public func isAmong(_ checkouts: Set<String>) -> Bool { places.contains(where: checkouts.contains) }
 
     /// Its entry and the repository's git directory, where its submodules' git directories live.
     var gitDirs: [String] { [adminDir, Paths.parent(Paths.parent(adminDir))] }
@@ -64,7 +73,8 @@ public enum WorktreeCatalog {
     /// The repository's git directory, from its main checkout (or the bare repository itself).
     public static func commonDir(forRepo repoPath: String, dotGit: String = ".git") -> String? {
         if isDirectory(repoPath + "/" + dotGit) { return repoPath + "/" + dotGit }
-        if isDirectory(repoPath + "/worktrees"), access(repoPath + "/HEAD", F_OK) == 0 { return repoPath }
+        // Bare. Git deletes its `worktrees` folder with the last worktree.
+        if isDirectory(repoPath + "/objects"), isDirectory(repoPath + "/refs"), access(repoPath + "/HEAD", F_OK) == 0 { return repoPath }
         return nil
     }
 
@@ -117,11 +127,14 @@ public enum WorktreeCatalog {
         let named = head.hasPrefix("ref: refs/heads/") ? String(head.dropFirst("ref: refs/heads/".count)) : nil
         let branch = named == ".invalid" ? nil : named
         let info = WorktreeInfo(root: root, gitDir: admin, repoRoot: repoPath, kind: .worktree, branch: branch)
-        return LinkedWorktree(
+        let real = resolved(root)
+        var worktree = LinkedWorktree(
             path: root, adminDir: admin, repoPath: repoPath, repoName: info.repoName, name: info.displayName, branch: branch,
             detached: !head.hasPrefix("ref:"), locked: access(admin + "/locked", F_OK) == 0,
             hasSubmodules: isDirectory(admin + "/modules"), operation: operation(inAdmin: admin), manager: info.manager
         )
+        if real != root { worktree.realPath = real }
+        return worktree
     }
 
     /// The repository's git directory, from a linked worktree's `.git` file. A submodule's
@@ -414,7 +427,7 @@ public enum IdleWorktrees {
     ) -> DiskReport {
         let occupied = Occupied(foreign(processes), hibernated)
         // Biggest first, then the ones not measured yet, each by name.
-        let sorted = worktrees.filter { !running.contains($0.path) }
+        let sorted = worktrees.filter { !$0.isAmong(running) }
             .map { (worktree: $0, size: measured[$0.path]?.usage.freeable) }
             .sorted { a, b in
                 if a.size == b.size { return a.worktree.name < b.worktree.name }
@@ -484,15 +497,15 @@ public enum IdleWorktrees {
         _ worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, occupied: Occupied, running: [String: String] = [:]
     ) -> [Hold] {
         var holds: [Hold] = []
-        if let what = running[worktree.path] { holds.append(.inUse(what)) }
+        if let what = worktree.places.lazy.compactMap({ running[$0] }).first { holds.append(.inUse(what)) }
         if let git {
             if !git.answered || git.hasUnknownChanges { holds.append(.unchecked) }
             if let changes = git.changes, changes > 0 { holds.append(.changes(changes)) }
             if let commits = git.unsavedCommits, commits > 0 { holds.append(.unsavedCommits(commits)) }
             if let bytes = git.changedBytes, bytes > GitState.saveLimit { holds.append(.tooBigToSave(bytes)) }
         }
-        if let process = occupied.process(in: worktree.path) { holds.append(.inUse(process.executable)) }
-        if occupied.hasHibernated(in: worktree.path) { holds.append(.hibernated) }
+        if let process = worktree.places.lazy.compactMap({ occupied.process(in: $0) }).first { holds.append(.inUse(process.executable)) }
+        if worktree.places.contains(where: occupied.hasHibernated) { holds.append(.hibernated) }
         if worktree.locked { holds.append(.locked) }
         if worktree.hasSubmodules || git?.hasSubmoduleFiles == true { holds.append(.submodules) }
         if let operation = worktree.operation { holds.append(.busy(operation)) }

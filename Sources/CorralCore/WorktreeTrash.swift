@@ -366,10 +366,15 @@ public enum WorktreeTrash {
             try after(.recorded)
 
             // Back as it was, the copy gone, and written off last. If the old name was taken
-            // meanwhile, the entry keeps the new one rather than pointing at someone else's.
+            // meanwhile, the entry keeps the new one rather than pointing at someone else's. When
+            // its .git file can't be written, on a full disk say, the entry stays where that
+            // points, so git goes on working there, and the next settle tries again.
             func undo() {
                 if !WorktreeCatalog.isDirectory(parked) || exclusiveRename(parked, admin) {
-                    _ = try? Data(pointer.utf8).write(to: URL(fileURLWithPath: gitFile))
+                    guard FileCopy.replace(gitFile, with: pointer) else {
+                        _ = exclusiveRename(admin, parked)
+                        return
+                    }
                     unlock(admin)
                 } else {
                     unlock(parked)
@@ -490,11 +495,24 @@ public enum WorktreeTrash {
         public var offBranch: [OffBranch] = []
         /// Back, but git no longer has an entry for it, so it's just a folder of files.
         public var unlinked: [TrashedWorktree] = []
+        /// Back, without some of the files its copy has: the Trash was being emptied, say.
+        public var incomplete: [TrashedWorktree] = []
         public var failed: [Failure] = []
     }
 
     public struct OffBranch: Sendable {
-        public enum Reason: Equatable, Sendable { case moved, taken, unknown }
+        public enum Reason: Equatable, Sendable {
+            /// The branch has moved on.
+            case moved
+            /// The branch hasn't, but the worktree has: something was committed in it before Corral
+            /// could put it back on its branch.
+            case ahead
+            /// The branch is checked out in another worktree.
+            case taken
+            /// The branch was deleted or renamed.
+            case gone
+            case unknown
+        }
         public var worktree: TrashedWorktree
         public var reason: Reason
     }
@@ -520,13 +538,18 @@ public enum WorktreeTrash {
                     result.failed.append(Failure(worktree: item, reason: reason, isGone: place(of: item, dotGit: dotGit) == .gone))
                     continue
                 }
-                let outcome = unpark(item, entries, dotGit: dotGit)
+                guard let outcome = unpark(item, entries, dotGit: dotGit) else {
+                    // Its repository isn't there right now, or can't be written to. It's in place,
+                    // and the next settle that can links it again.
+                    result.unlinked.append(item)
+                    continue
+                }
                 switch outcome {
                 case .onBranch: result.restored.append(item)
                 case let .offBranch(reason): result.offBranch.append(OffBranch(worktree: item, reason: reason))
                 case .unlinked: result.unlinked.append(item)
                 }
-                letGoOfCopy(item, at: item.path, outcome, store)
+                if !letGoOfCopy(item, at: item.path, outcome, store) { result.incomplete.append(item) }
                 store.removeTrashed([item.id])
             }
             return result
@@ -557,10 +580,12 @@ public enum WorktreeTrash {
     }
 
     /// Deletes the copy of a worktree that's back whole and has its entry again. When git no
-    /// longer has an entry for it, or couldn't say, the copy stays, to be safe.
-    private static func letGoOfCopy(_ item: TrashedWorktree, at path: String, _ outcome: Unparked, _ store: WorktreeStore) {
-        guard let name = item.saved, outcome != .unlinked, outcome != .offBranch(.unknown) else { return }
-        SavedCopies(beside: store).letGo(name, backAt: path, isOriginal: FolderIdentity(path) == item.identity)
+    /// longer has an entry for it, or couldn't say, the copy stays, to be safe. False when some of
+    /// its files didn't come back.
+    @discardableResult
+    private static func letGoOfCopy(_ item: TrashedWorktree, at path: String, _ outcome: Unparked, _ store: WorktreeStore) -> Bool {
+        guard let name = item.saved, outcome != .unlinked, outcome != .offBranch(.unknown) else { return true }
+        return SavedCopies(beside: store).letGo(name, backAt: path, isOriginal: FolderIdentity(path) == item.identity)
     }
 
     /// Brings each trashed worktree's entry in line with where its folder is now: parked
@@ -591,7 +616,10 @@ public enum WorktreeTrash {
                 let isDue = item.retryAt.map { $0 <= now } ?? true
                 switch place(of: item, dotGit: dotGit) {
                 case .back:
-                    let outcome = unpark(item, entries, dotGit: dotGit)
+                    // Tried again each time, for a month: its repository may be on another disk.
+                    var outcome = unpark(item, entries, dotGit: dotGit)
+                    if outcome == nil, now.timeIntervalSince(item.trashedAt) > 30 * 86_400 { outcome = .unlinked }
+                    guard let outcome else { continue }
                     letGoOfCopy(item, at: item.path, outcome, store)
                     store.removeTrashed([item.id])
                     back.append(Returned(worktree: item, outcome: outcome))
@@ -704,10 +732,10 @@ public enum WorktreeTrash {
         // Under its new name, or its old one again if a put-back was cut short after the rename.
         let entry = WorktreeCatalog.isDirectory(item.adminDir) ? item.adminDir
             : item.originalAdmin.flatMap { WorktreeCatalog.read($0 + "/locked") == lockReason && pointsAt($0, item.path) ? $0 : nil }
-        guard let entry, (try? Data((path + "/" + dotGit + "\n").utf8).write(to: URL(fileURLWithPath: entry + "/gitdir"))) != nil else {
+        guard let entry, FileCopy.replace(entry + "/gitdir", with: path + "/" + dotGit + "\n") else {
             return Returned(worktree: moved, outcome: .unlinked)
         }
-        return Returned(worktree: moved, outcome: unpark(moved, entries, dotGit: dotGit))
+        return Returned(worktree: moved, outcome: unpark(moved, entries, dotGit: dotGit) ?? .unlinked)
     }
 
     enum Place: Equatable {
@@ -734,7 +762,16 @@ public enum WorktreeTrash {
         var near = Paths.parent(item.trashedPath.isEmpty ? item.path : item.trashedPath)
         while !WorktreeCatalog.isDirectory(near), near != "/" { near = Paths.parent(near) }
         var volume = statfs()
-        guard FolderIdentity.volume(of: near) == identity.volume, statfs(near, &volume) == 0 else { return .unknown }
+        guard FolderIdentity.volume(of: near) == identity.volume, statfs(near, &volume) == 0 else {
+            // The home disk's Trash is on a disk that's always there. Another disk in its place, in
+            // a new Mac say, either got a copy of the folder or never had it. (Other disks' are
+            // called .Trashes, and those can come back.)
+            guard item.trashedPath.contains("/.Trash/"), let home = FolderIdentity.volume(of: NSHomeDirectory()), home != identity.volume,
+                  FolderIdentity.volume(of: near) == home
+            else { return .unknown }
+            if Found.at(item.trashedPath) == .missing { return .gone }
+            return WorktreeCatalog.adminDir(ofGitFile: item.trashedPath + "/" + dotGit) == item.adminDir ? .trash(item.trashedPath) : .unknown
+        }
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         errno = 0
         if fsgetpath(&buffer, buffer.count, &volume.f_fsid, identity.inode) > 0 {
@@ -772,8 +809,9 @@ public enum WorktreeTrash {
 
     /// Unlocks the entry of a worktree that's back, puts it back on its branch if the branch is
     /// where it was and isn't checked out anywhere else, and gives the entry its old name back
-    /// when that's free, with the `.git` file as it was.
-    static func unpark(_ item: TrashedWorktree, _ entries: Entries, dotGit: String) -> Unparked {
+    /// when that's free, with the `.git` file as it was. Nil when that has to wait: its
+    /// repository isn't there right now, or a file couldn't be written.
+    static func unpark(_ item: TrashedWorktree, _ entries: Entries, dotGit: String) -> Unparked? {
         let admin = item.adminDir
         let gitFile = item.path + "/" + dotGit
         if !WorktreeCatalog.isDirectory(admin), let original = item.originalAdmin, WorktreeCatalog.isDirectory(original), pointsAt(original, item.path) {
@@ -781,22 +819,23 @@ public enum WorktreeTrash {
                 // A move or a put-back cut short with the entry under its old name, which always
                 // leaves Corral's lock on it: put the .git file and the lock back.
                 let restored = item.gitFile.map { contents in
-                    leads(contents, from: gitFile, to: original) && (try? Data(contents.utf8).write(to: URL(fileURLWithPath: gitFile))) != nil
+                    leads(contents, from: gitFile, to: original) && FileCopy.replace(gitFile, with: contents)
                 } ?? false
-                guard restored || point(gitFile, at: original) else { return .unlinked }
+                guard restored || point(gitFile, at: original) else { return nil }
                 unlock(original)
                 return .onBranch
             }
             // A move that never got as far as the lock: nothing changed.
             if WorktreeCatalog.adminDir(ofGitFile: gitFile).map({ WorktreeCatalog.same($0, original) }) == true { return .onBranch }
         }
-        guard WorktreeCatalog.isDirectory(admin) else { return .unlinked }
+        guard WorktreeCatalog.isDirectory(admin) else {
+            return WorktreeCatalog.commonDir(forRepo: item.repoPath, dotGit: dotGit) == nil ? nil : .unlinked
+        }
         if !pointsAt(admin, item.path) {
             // Pointed elsewhere (git worktree repair on the copy in the Trash, say) while this
             // folder names it: it's this folder's entry again.
-            guard WorktreeCatalog.adminDir(ofGitFile: gitFile) == admin,
-                  (try? Data((gitFile + "\n").utf8).write(to: URL(fileURLWithPath: admin + "/gitdir"))) != nil
-            else { return .unlinked }
+            guard WorktreeCatalog.adminDir(ofGitFile: gitFile) == admin else { return .unlinked }
+            guard FileCopy.replace(admin + "/gitdir", with: gitFile + "\n") else { return nil }
         }
         let outcome = reattach(item, entries)
         // Renamed back and pointed at before the lock comes off, so a crash part way is still
@@ -805,7 +844,7 @@ public enum WorktreeTrash {
         if let original = item.originalAdmin, original != admin, exclusiveRename(admin, original) {
             // The old .git, if it still leads to the entry from here (a relative one may not), else a plain pointer.
             let restored = item.gitFile.map { contents in
-                leads(contents, from: gitFile, to: original) && (try? Data(contents.utf8).write(to: URL(fileURLWithPath: gitFile))) != nil
+                leads(contents, from: gitFile, to: original) && FileCopy.replace(gitFile, with: contents)
             } ?? false
             if restored || point(gitFile, at: original) { current = original } else { _ = exclusiveRename(original, admin) }
         }
@@ -822,7 +861,9 @@ public enum WorktreeTrash {
         case .detached: break
         }
         guard let commit = item.commit, let head = entries.head(admin) else { return .offBranch(.unknown) }
-        guard head == commit, entries.tip(admin, branch) == commit else { return .offBranch(.moved) }
+        guard head == commit else { return .offBranch(.ahead) }
+        guard let tip = entries.tip(admin, branch) else { return .offBranch(.gone) }
+        guard tip == commit else { return .offBranch(.moved) }
         switch entries.checkedOut(item.repoPath, branch) {
         case false?: return entries.attach(admin, branch) ? .onBranch : .offBranch(.unknown)
         case true?: return .offBranch(.taken)
@@ -856,12 +897,9 @@ public enum WorktreeTrash {
         return Paths.parent(Paths.normalize(pointer.hasPrefix("/") ? pointer : admin + "/" + pointer)) == path
     }
 
-    // Written in place, as git writes them: a staged copy would go through a temporary folder
-    // the file may not be allowed in.
-
     static func lock(_ admin: String, _ reason: String, replacing: Bool = false) -> Bool {
         if !replacing, access(admin + "/locked", F_OK) == 0 { return true }
-        return (try? Data(reason.utf8).write(to: URL(fileURLWithPath: admin + "/locked"))) != nil
+        return FileCopy.replace(admin + "/locked", with: reason)
     }
 
     static func unlock(_ admin: String) {
@@ -885,7 +923,7 @@ public enum WorktreeTrash {
 
     /// Points a worktree's `.git` file at its entry.
     static func point(_ gitFile: String, at admin: String) -> Bool {
-        (try? Data("gitdir: \(admin)\n".utf8).write(to: URL(fileURLWithPath: gitFile))) != nil
+        FileCopy.replace(gitFile, with: "gitdir: \(admin)\n")
     }
 
     enum HeadState: Equatable, Sendable {

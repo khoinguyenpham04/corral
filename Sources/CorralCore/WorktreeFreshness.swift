@@ -64,7 +64,7 @@ public struct WorktreeFreshness: Sendable {
     /// was worked in today and Corral hasn't been through its files since, so when it was last
     /// edited isn't known. An older Corral's answer always is.
     public func isStale(_ path: String, entry: WorktreeStore.Measured, landing: LandingRecord?, now: Date = Date()) -> Bool {
-        if entry.git.isFromOlderCorral { return true }
+        if entry.git.isFromOlderCorral || entry.git.checkedAt > now.addingTimeInterval(5) { return true }
         let touched = touched(path)
         if let touched, touched >= entry.git.checkedAt { return true }
         if let unheardUntil, unheardUntil > entry.git.checkedAt { return true }
@@ -88,11 +88,13 @@ public struct WorktreeFreshness: Sendable {
     /// Whether to ask git about it now: it changed since and has been left alone a while, or,
     /// for someone looking, an older Corral asked or nobody can say what changed since.
     public func shouldAsk(_ path: String, entry: WorktreeStore.Measured, isOpen: Bool, now: Date = Date()) -> Bool {
-        let last = max(entry.git.checkedAt, asked[path] ?? .distantPast)
+        // Asked before the clock was set back: as good as never.
+        let isFromFuture = entry.git.checkedAt > now.addingTimeInterval(5)
+        let last = max(isFromFuture ? .distantPast : entry.git.checkedAt, asked[path] ?? .distantPast)
         if let touched = touched(path), touched >= last { return now.timeIntervalSince(touched) >= Self.quiet(isOpen: isOpen) }
         guard isOpen else { return false }
         if let unheardUntil, unheardUntil > last { return true }
-        return entry.git.isFromOlderCorral && asked[path] == nil
+        return (entry.git.isFromOlderCorral || isFromFuture) && asked[path] == nil
     }
 
     /// Whether to measure it again now: something in it changed since, and it has been left

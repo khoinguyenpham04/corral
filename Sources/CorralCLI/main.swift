@@ -42,9 +42,9 @@ let readOnly = defaults?.bool(forKey: "readOnly") ?? false
 let activity = ActivityLog.shared
 
 /// Read-only mode is a promise that nothing gets stopped, from the app or from here.
-@MainActor func refuseIfReadOnly() {
+@MainActor func refuseIfReadOnly(_ outcome: String = "nothing was stopped") {
     guard readOnly else { return }
-    fail("Corral is in read-only mode, so nothing was stopped. Turn it off in Corral's Settings.")
+    fail("Corral is in read-only mode, so \(outcome). Turn it off in Corral's Settings.")
 }
 
 @MainActor func flagValue(_ name: String) -> String? {
@@ -301,6 +301,7 @@ case "saved":
     if json { emit(copies.map(ListedCopy.init)) } else { out.saved(copies, in: SavedCopies.shared.folder) }
 
 case "restore":
+    refuseIfReadOnly("nothing was brought back")
     guard let name = positional().first else { fail("usage: corral restore NAME, with a name from corral saved") }
     let copies = savedCopies()
     let trashed = WorktreeStore.shared.trashed

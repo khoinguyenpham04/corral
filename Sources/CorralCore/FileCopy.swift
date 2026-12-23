@@ -142,6 +142,22 @@ enum FileCopy {
         for folder in folders.reversed() { rmdir(folder) }
     }
 
+    /// Replaces what a small file says in one go, or leaves it as it was: a full disk never
+    /// leaves half of it, or an empty one where there was none.
+    static func replace(_ path: String, with text: String) -> Bool {
+        var status = stat()
+        let mode = lstat(path, &status) == 0 ? status.st_mode & 0o777 : 0o644
+        if FileManager.default.contents(atPath: path) == Data(text.utf8) { return true }
+        let incoming = path + ".corral"
+        unlink(incoming)
+        guard write(Data(text.utf8), to: incoming, mode: mode) else { return false }
+        guard rename(incoming, path) == 0 else {
+            unlink(incoming)
+            return false
+        }
+        return true
+    }
+
     /// Writes a new file and makes sure it's on the disk before returning. With `flushed`, the
     /// disk's own cache too, so what was written before it can't be missing after a power cut.
     static func write(_ data: Data, to path: String, mode: mode_t = 0o600, flushed: Bool = false) -> Bool {

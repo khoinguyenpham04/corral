@@ -60,6 +60,8 @@ enum LandingCheck {
         var objects: String
         var heads: [String: String]
         var targets: [Target]
+        /// The settings that name its merge drivers.
+        var drivers: [String] = []
     }
 
     /// Where each worktree's commit stands, by path, reusing what `store` remembers while
@@ -132,7 +134,7 @@ enum LandingCheck {
     /// say so.
     static func records(_ worktrees: [LinkedWorktree], cached: [String: LandingRecord], run: Run) -> [String: LandingRecord] {
         let groups = Dictionary(grouping: worktrees, by: \.repoPath).sorted { $0.key < $1.key }
-        let repositories = concurrentMap(groups) { repoPath, worktrees in repository(repoPath, worktrees, run: run) }
+        var repositories = concurrentMap(groups) { repoPath, worktrees in repository(repoPath, worktrees, run: run) }
 
         // Only commits Corral hasn't compared with these branches yet are asked about again.
         struct Question: Hashable { var repository: Int; var head: String }
@@ -144,12 +146,19 @@ enum LandingCheck {
                 questions.insert(Question(repository: index, head: head))
             }
         }
-        let asked = Array(questions)
+        for index in Set(questions.map(\.repository)) {
+            guard let path = repositories[index]?.path, let drivers = drivers(path, run: run) else {
+                repositories[index] = nil
+                continue
+            }
+            repositories[index]?.drivers = drivers
+        }
+        let asked = Array(questions).filter { repositories[$0.repository] != nil }
         // One folder per repository for the objects a trial merge writes, so the repository
         // itself is left as it was.
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("corral-landing-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: scratch) }
-        let answers = concurrentMap(asked) { question -> Landing? in
+        let answers = concurrentMap(asked) { [repositories] question -> Landing? in
             guard let repository = repositories[question.repository] else { return nil }
             return landing(of: question.head, in: repository, scratch: scratch + "/\(question.repository)", run: run)
         }
@@ -192,6 +201,13 @@ enum LandingCheck {
         // The repository's git directory, from the worktree's entry in it.
         let objects = Paths.parent(Paths.parent(first.adminDir)) + "/objects"
         return Repository(path: path, objects: objects, heads: heads, targets: targets)
+    }
+
+    /// The settings that name a repository's merge drivers. Nil when git didn't answer.
+    static func drivers(_ path: String, run: Run) -> [String]? {
+        // Exits 1 when there are none.
+        guard let result = run(path, ["config", "--name-only", "-z", "--get-regexp", #"^merge\..*\.driver$"#], [:]), result.status <= 1 else { return nil }
+        return Set(result.output.split(separator: "\0").map(String.init)).sorted()
     }
 
     /// Each worktree's commit, by path, from `git worktree list --porcelain -z`. Worktrees
@@ -303,7 +319,14 @@ enum LandingCheck {
     /// repository gains nothing from being looked at.
     static func mergesToNothing(_ head: String, into target: Target, in repository: Repository, scratch: String, run: Run) -> Bool {
         try? FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
-        let environment = ["GIT_OBJECT_DIRECTORY": scratch, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoted(repository.objects)]
+        var environment = ["GIT_OBJECT_DIRECTORY": scratch, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoted(repository.objects)]
+        // A driver like merge=ours can drop what the branch changed, which would pass for having
+        // it. With every driver failing, a file that needs one counts as different.
+        if !repository.drivers.isEmpty { environment["GIT_CONFIG_COUNT"] = String(repository.drivers.count) }
+        for (index, driver) in repository.drivers.enumerated() {
+            environment["GIT_CONFIG_KEY_\(index)"] = driver
+            environment["GIT_CONFIG_VALUE_\(index)"] = "false"
+        }
         guard let merged = run(repository.path, ["merge-tree", "--write-tree", "--no-messages", target.commit, head], environment),
               merged.status == 0
         else { return false }

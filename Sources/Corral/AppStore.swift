@@ -679,7 +679,11 @@ final class AppStore {
         model.trashing.subtract(ids)
         refreshSavedCopies()
 
-        let (message, detail) = DiskText.result(moved: moved.map { ($0.label, ($0.worktree.savedChanges ?? 0) + ($0.worktree.savedIgnored ?? 0), $0.worktree.branch) }, kept: kept, asked: items.count)
+        var (message, detail) = DiskText.result(moved: moved.map { ($0.label, ($0.worktree.savedChanges ?? 0) + ($0.worktree.savedIgnored ?? 0), $0.worktree.branch) }, kept: kept, asked: items.count)
+        // Rare: neither looking through it once more nor moving it back worked. Corral keeps trying.
+        if let late = moved.first(where: { $0.worktree.unfinished == true }) {
+            detail = "\(late.label): anything written while it moved may only be in the Trash, so don't empty it yet"
+        }
         let toast = Toast(
             message: message, detail: detail, action: moved.isEmpty ? nil : .putBack(moved.map(\.worktree.id)), actionTitle: moved.isEmpty ? nil : "Undo"
         )
@@ -818,6 +822,8 @@ final class AppStore {
             ))
         } else if let unlinked = result.unlinked.first {
             show(Toast(message: "Put back \(names)", detail: "Git no longer lists \(label(unlinked)) as a worktree. Its files are all there."))
+        } else if let item = result.incomplete.first {
+            show(Toast(message: "Put back \(names)", detail: "\(label(item)): some files were gone from the Trash. Corral's copy is under Recently cleaned up."))
         } else if let off = result.offBranch.first {
             show(Toast(message: "Put back \(names)", detail: Self.offBranch(off.worktree.branch, off.reason)))
         } else if !back.isEmpty {
@@ -835,6 +841,8 @@ final class AppStore {
         let branch = branch ?? "its branch"
         return switch reason {
         case .moved: "\(branch) has moved on since, so it's back without a branch. git switch \(branch) catches it up."
+        case .ahead: "It has new commits that are on no branch yet. git switch -c with a new name keeps them."
+        case .gone: "\(branch) was deleted or renamed, so it's back without a branch."
         case .taken: "\(branch) is open in another worktree now, so it's back without a branch."
         case .unknown: "Git couldn't switch it to \(branch), so it's back without a branch for now."
         }

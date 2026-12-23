@@ -551,6 +551,9 @@ struct WorktreeStoreTests {
         #expect(store.measured["/w/a"]?.git.changes == 2 && store.measured["/w/a"]?.usage.files == 5)
         store.save(["/w/a": git(4, 30, work: nil)])
         #expect(store.measured["/w/a"]?.git.changes == 2)
+        // The clock was ahead when that was asked, and has been set right.
+        store.save(["/w/a": GitState(changes: 5, unsavedCommits: 0, work: 0, checkedAt: Date())])
+        #expect(store.measured["/w/a"]?.git.changes == 5)
     }
 
     /// Measurements from before Corral's checks changed are dropped, so everything is asked

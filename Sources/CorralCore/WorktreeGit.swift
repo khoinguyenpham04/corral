@@ -253,8 +253,8 @@ enum WorktreeGit {
     /// detached HEAD that was reset, amended or moved on), and refs of its own (refs/worktree,
     /// a bisect, a rebase's rewritten commits). A rebase's own steps don't count: they're the
     /// copies it makes on the way, and the result is on the branch. Counted against everything
-    /// that outlasts the entry, branches, tags, remotes and their logs, as the main checkout
-    /// sees them without this worktree's. `location` is `-C <worktree>` or `--git-dir=<entry>`.
+    /// that outlasts the entry, as the main checkout sees it without this worktree's: branches,
+    /// tags and remotes, and for commits HEAD has left, their logs too. `location` is `-C <worktree>` or `--git-dir=<entry>`.
     /// Asked whether HEAD is detached or not, since it may have moved since Corral looked. Nil
     /// when git didn't answer.
     static func unsavedCommits(at location: [String], repoPath: String, git: String) -> Int? {
@@ -270,18 +270,23 @@ enum WorktreeGit {
               let log = run(location, ["reflog", "show", "--format=%H %gs", "HEAD"]),
               let refs = run(location, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"])
         else { return nil }
-        let commits = Set(([head, refs].joined(separator: "\n").split(separator: "\n").map(String.init) + logged(inReflog: log)).filter(isCommitID))
-        let input = commits.sorted().joined(separator: "\n") + "\n"
-        func count(_ keepers: [String]) -> Int? {
-            run(["-C", repoPath], ["rev-list", "--count", "--ignore-missing", "--stdin", "--not"] + keepers, input: input)
+        let current = Set([head, refs].joined(separator: "\n").split(separator: "\n").map(String.init).filter(isCommitID))
+        let all = current.union(logged(inReflog: log).filter(isCommitID))
+        func count(_ commits: Set<String>, _ keepers: [String]) -> Int? {
+            run(["-C", repoPath], ["rev-list", "--count", "--ignore-missing", "--stdin", "--not"] + keepers, input: commits.sorted().joined(separator: "\n") + "\n")
                 .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         }
+        let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
         // Reading every log takes ten times as long as the branches, which have them all for most
         // worktrees; counting against more can only find fewer.
-        guard let onNoBranch = count(["--branches"]),
-              let unsaved = onNoBranch == 0 ? 0 : count(["--branches", "--remotes", "--tags", "--single-worktree", "--reflog"])
-        else { return nil }
-        return (head.trimmingCharacters(in: .whitespacesAndNewlines), unsaved)
+        let lasting = ["--branches", "--remotes", "--tags"]
+        guard let onNoBranch = count(all, ["--branches"]) else { return nil }
+        if onNoBranch == 0 { return (trimmed, 0) }
+        // What it's on now has to be on something that lasts, which a log isn't: git clears a
+        // commit no branch has from those after a month. What it has moved on from only has to
+        // be in one, where git keeps it as long as it would have anyway.
+        guard let now = count(current, lasting), let before = count(all, lasting + ["--single-worktree", "--reflog"]) else { return nil }
+        return (trimmed, max(now, before))
     }
 
     /// The commits HEAD's log (newest first, as `%H %gs`) holds on to: every entry's commit,

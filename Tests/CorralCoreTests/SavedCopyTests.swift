@@ -734,7 +734,7 @@ struct SavedCopyTests {
         try meadow.git("-C", meadow.main, "switch", "-q", "main")
         try restored(.offBranch(.moved))
         try meadow.git("-C", meadow.main, "branch", "-q", "-D", "feature")
-        try restored(.offBranch(.unknown))
+        try restored(.offBranch(.gone))
 
         let detached = meadow.root + "/wt/detached"
         try meadow.git("-C", meadow.main, "worktree", "add", "-q", "--detach", detached)
@@ -757,7 +757,7 @@ struct SavedCopyTests {
         let folder = meadow.copies.folder.path + "/" + copy.folder
         func fails(_ reason: String) throws {
             guard case let .failed(said) = meadow.copies.restore(copy) else { Issue.record("restored: \(reason)"); return }
-            #expect(said == reason + " Its files are still in the copy.")
+            #expect(said == reason + " What Corral saved from it is still in the copy.")
             #expect(!meadow.exists(meadow.root + "/wt"))
             #expect(try meadow.git("-C", meadow.main, "worktree", "list").split(separator: "\n").count == 1)
             #expect(meadow.saved() == [copy.folder])
@@ -779,7 +779,7 @@ struct SavedCopyTests {
             _ = Subprocess.run(gitPath, ["-C", main, "-c", "filter.broken.required=false", "worktree", "add", "-q", there, "-b", "theirs"], timeout: 30)
             return false
         }
-        #expect(SavedRestore(copies: meadow.copies, store: meadow.store, entries: racing).restore(copy) == .failed("Git couldn't check it out again. Its files are still in the copy."))
+        #expect(SavedRestore(copies: meadow.copies, store: meadow.store, entries: racing).restore(copy) == .failed("Git couldn't check it out again. What Corral saved from it is still in the copy."))
         #expect(try meadow.inside("symbolic-ref", "HEAD") == "refs/heads/theirs\n" && meadow.read("README.md") == "read me\n")
         try meadow.git("-C", meadow.main, "worktree", "remove", "--force", meadow.path)
         try FileManager.default.removeItem(atPath: meadow.root + "/wt")
@@ -787,7 +787,7 @@ struct SavedCopyTests {
         // The repository has moved.
         try FileManager.default.moveItem(atPath: meadow.main, toPath: meadow.root + "/moved")
         guard case let .failed(said) = meadow.copies.restore(copy) else { Issue.record("restored without a repository"); return }
-        #expect(said.hasPrefix("Its repository isn't at") && said.hasSuffix("Its files are still in the copy."))
+        #expect(said.hasPrefix("Its repository isn't at") && said.hasSuffix("What Corral saved from it is still in the copy."))
         try FileManager.default.moveItem(atPath: meadow.root + "/moved", toPath: meadow.main)
         // Its commit is gone.
         let manifest = try String(contentsOfFile: folder + "/manifest.json", encoding: .utf8)
@@ -843,6 +843,153 @@ struct SavedCopyTests {
         guard case let .failed(reason) = meadow.copies.restore(copy) else { Issue.record("took over an entry"); return }
         #expect(reason.contains("git worktree prune"))
         #expect(!meadow.exists(meadow.path))
+    }
+
+    /// A deleted file that was in a folder a symlink has since replaced: the symlink leads out of
+    /// the worktree, and what's there isn't the worktree's to delete.
+    @Test func restoringNeverReachesThroughASymlink() throws {
+        let meadow = try Meadow()
+        let shared = meadow.root + "/shared"
+        try meadow.write("x.csv", "somebody's", in: shared)
+        try meadow.write("data/x.csv", "local")
+        try meadow.git("-C", meadow.path, "add", "-A")
+        try meadow.remove("data")
+        try FileManager.default.createSymbolicLink(atPath: meadow.path + "/data", withDestinationPath: shared)
+        #expect(try meadow.clean().trashed != nil)
+        try meadow.emptyTrash()
+        guard case .onBranch = try meadow.copies.restore(meadow.copy()) else { Issue.record("not restored"); return }
+        #expect(try String(contentsOfFile: shared + "/x.csv", encoding: .utf8) == "somebody's")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: meadow.path + "/data") == shared)
+    }
+
+    /// A commit no branch has keeps a worktree even when the main checkout looked at it once: git
+    /// clears it from that log after a month.
+    @Test func aLogIsntABranch() throws {
+        let meadow = try Meadow()
+        try meadow.git("-C", meadow.path, "switch", "-q", "--detach")
+        try meadow.git("-C", meadow.path, "commit", "-q", "--allow-empty", "-m", "a day's work")
+        let commit = try meadow.inside("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try meadow.git("-C", meadow.main, "checkout", "-q", commit)
+        try meadow.git("-C", meadow.main, "checkout", "-q", "main")
+        #expect(try meadow.clean().kept?.reason == Hold.unsavedCommits(1).reason)
+        // An amended commit is still in its branch's log, and that's no reason to stay.
+        try meadow.git("-C", meadow.path, "switch", "-q", "feature")
+        try meadow.git("-C", meadow.main, "branch", "-q", "work", commit)
+        try meadow.git("-C", meadow.path, "commit", "-q", "--allow-empty", "-m", "first try")
+        try meadow.git("-C", meadow.path, "commit", "-q", "--allow-empty", "--amend", "-m", "second try")
+        #expect(try meadow.clean().trashed != nil)
+    }
+
+    /// Put back in Finder and committed in before Corral noticed: the branch hasn't moved, and
+    /// saying it has would have someone leave the new commit behind.
+    @Test func saysWhyItsNotOnItsBranch() throws {
+        let meadow = try Meadow()
+        func putBack(_ change: () throws -> Void) throws -> WorktreeTrash.Unparked? {
+            let trashed = try #require(try meadow.clean().trashed)
+            try FileManager.default.moveItem(atPath: trashed.trashedPath, toPath: meadow.path)
+            try change()
+            return WorktreeTrash.settle(store: meadow.store).first?.outcome
+        }
+        #expect(try putBack {} == .onBranch)
+        #expect(try putBack { try meadow.git("-C", meadow.main, "branch", "-f", "feature", "main~0"); try meadow.git("-C", meadow.main, "branch", "-m", "feature", "renamed") } == .offBranch(.gone))
+        try meadow.git("-C", meadow.path, "switch", "-q", "renamed")
+        #expect(try putBack { try meadow.git("-C", meadow.path, "commit", "-q", "--allow-empty", "-m", "after") } == .offBranch(.ahead))
+    }
+
+    /// The copy stays while there's anything in it that isn't back: a file a last look copied and
+    /// had no time to list is put back too, and what someone put in the copy's folder stays.
+    @Test func letsGoOnlyOfWhatsBack() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        #expect(throws: Meadow.Crash.self) { _ = try meadow.clean(crashAfter: .found) }
+        let folder = try meadow.copies.url(of: meadow.copy()).path
+        try meadow.write("files/late/file.txt", "late", in: folder)
+        try meadow.emptyTrash()
+        #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
+        #expect(meadow.read("late/file.txt") == "late" && meadow.read("notes.txt") == "notes")
+        #expect(meadow.saved().isEmpty)
+
+        let trashed = try #require(try meadow.clean().trashed)
+        let next = try meadow.copies.url(of: meadow.copy()).path
+        try meadow.write("mine.txt", "mine", in: next)
+        #expect(WorktreeTrash.putBack([trashed.id], store: meadow.store).restored.count == 1)
+        #expect(try String(contentsOfFile: next + "/mine.txt", encoding: .utf8) == "mine")
+    }
+
+    /// What's staged, written down in a way this Corral doesn't know: nothing is made, and nothing is lost.
+    @Test func aNewerCorralsCopyWaits() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        #expect(try meadow.clean().trashed != nil)
+        try meadow.emptyTrash()
+        let copy = try meadow.copy()
+        let manifest = meadow.copies.url(of: copy).appendingPathComponent("manifest.json")
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        json["index"] = ["entries": "in some other way"]
+        try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+        guard case let .failed(reason) = meadow.copies.restore(copy) else { Issue.record("restored half of it"); return }
+        #expect(reason.hasPrefix("A newer Corral made this copy"))
+        #expect(try meadow.copy().id == copy.id && !meadow.exists(meadow.path))
+    }
+
+    /// Git deletes a repository's `worktrees` folder with the last one, and a bare repository is
+    /// still one without it.
+    @Test func restoresTheOnlyWorktreeOfABareRepository() throws {
+        let meadow = try Meadow()
+        let bare = meadow.root + "/bare.git"
+        try meadow.git("clone", "-q", "--bare", meadow.main, bare)
+        let path = meadow.root + "/only/feature"
+        try meadow.git("-C", bare, "worktree", "add", "-q", path, "feature")
+        try meadow.write("notes.txt", "notes", in: path)
+        let worktree = try #require(WorktreeCatalog.worktrees(in: [bare]).first)
+        #expect(try meadow.clean(.init(item: IdleWorktree(worktree: worktree, usage: DiskUsage(), git: nil))).trashed != nil)
+        try meadow.emptyTrash()
+        try? FileManager.default.removeItem(atPath: bare + "/worktrees")
+        #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
+        #expect(try String(contentsOfFile: path + "/notes.txt", encoding: .utf8) == "notes")
+    }
+
+    /// A new Mac, or a new disk in this one: the folder can't be in its Trash any more.
+    @Test func restoresOnAnotherHomeDisk() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        #expect(try meadow.clean().trashed != nil)
+        var record = try #require(meadow.store.trashed.first)
+        record.identity?.volume = "00000000-0000-0000-0000-000000000000"
+        meadow.store.updateTrashed([record])
+        #expect(WorktreeTrash.place(of: record) == .trash(record.trashedPath), "copied over with the Trash")
+        try meadow.emptyTrash()
+        #expect(try meadow.copies.restore(meadow.copy()) == .onBranch)
+        #expect(meadow.read("notes.txt") == "notes")
+    }
+
+    /// Undo while its repository is away: the folder is back at once, and its entry as soon as
+    /// the repository is.
+    @Test func waitsForItsRepository() throws {
+        let meadow = try Meadow()
+        try meadow.write("notes.txt", "notes")
+        let trashed = try #require(try meadow.clean().trashed)
+        try FileManager.default.moveItem(atPath: meadow.main, toPath: meadow.root + "/away")
+        #expect(WorktreeTrash.putBack([trashed.id], store: meadow.store).unlinked.count == 1)
+        #expect(meadow.read("notes.txt") == "notes")
+        try FileManager.default.moveItem(atPath: meadow.root + "/away", toPath: meadow.main)
+        #expect(WorktreeTrash.settle(store: meadow.store).first?.outcome == .onBranch)
+        #expect(try meadow.inside("symbolic-ref", "HEAD") == "refs/heads/feature\n")
+        #expect(meadow.saved().isEmpty && meadow.store.trashed.isEmpty)
+    }
+
+    /// Git lists a worktree by the path it was given. A process in it says where that really is.
+    @Test func noticesWhatRunsThroughASymlink() throws {
+        let meadow = try Meadow()
+        try FileManager.default.moveItem(atPath: meadow.root + "/wt", toPath: meadow.root + "/disk")
+        try FileManager.default.createSymbolicLink(atPath: meadow.root + "/wt", withDestinationPath: meadow.root + "/disk")
+        let worktree = try meadow.worktree()
+        let real = meadow.root + "/disk/feature"
+        #expect(worktree.realPath == real)
+        let server = ProcessRecord(pid: 7, ppid: 1, path: "/bin/node", cwd: real + "/src")
+        #expect(IdleWorktrees.holds(worktree, usage: DiskUsage(), git: nil, processes: [server], hibernated: []) == [.inUse("node")])
+        #expect(IdleWorktrees.holds(worktree, usage: DiskUsage(), git: nil, processes: [], hibernated: [], running: [real: "vite"]) == [.inUse("vite")])
+        #expect(IdleWorktrees.report([worktree], measured: [:], running: [real], processes: [], hibernated: []).worktrees.isEmpty)
     }
 
     /// Undo after the Trash was emptied, before Corral noticed: it says so, and the copy is what

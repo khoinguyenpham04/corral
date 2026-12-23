@@ -24,8 +24,14 @@ public final class WorktreeStore: @unchecked Sendable {
         }
 
         /// Keeps whichever of two answers from git is newer, since asking and measuring go on side
-        /// by side, and never one from an older Corral over a full one.
+        /// by side, and never one from an older Corral over a full one. One from the future was
+        /// asked for before the clock was set back, so its date says nothing.
         public mutating func take(_ other: GitState) {
+            let soon = Date().addingTimeInterval(5)
+            if (git.checkedAt > soon) != (other.checkedAt > soon) {
+                if git.checkedAt > soon { git = other }
+                return
+            }
             if git.isFromOlderCorral || (!other.isFromOlderCorral && other.checkedAt >= git.checkedAt) { git = other }
         }
     }
@@ -112,7 +118,7 @@ public final class WorktreeStore: @unchecked Sendable {
             for (path, entry) in entries {
                 var entry = entry
                 // Git may have been asked again while its size was being measured.
-                if let known = state.measured[path]?.git, known.checkedAt > entry.git.checkedAt { entry.take(known) }
+                if let known = state.measured[path]?.git { entry.take(known) }
                 state.measured[path] = entry
             }
         }
@@ -335,7 +341,7 @@ public final class WorktreeMonitor: @unchecked Sendable {
         _ worktrees: [LinkedWorktree], running: Set<String>, processes: [ProcessRecord], hibernated: [HibernationRecord],
         now: Date = Date(), measuring: @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }
     ) -> DiskReport {
-        let idle = worktrees.filter { !running.contains($0.path) }
+        let idle = worktrees.filter { !$0.isAmong(running) }
         var known = store.measured
         let outdated = idle.filter { isSizeStale($0, entry: known[$0.path], limit: Self.unheardBackstop, now: now) }
         let counter = NSLock()

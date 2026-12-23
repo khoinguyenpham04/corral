@@ -71,6 +71,19 @@ struct LandingTests {
         #expect(landing(main, "feature") == .landed(into: "main"))
     }
 
+    /// A merge driver can throw away what the branch changed, which isn't having it.
+    @Test(.enabled(if: RealGitTests.canUseGit)) func aMergeDriverDoesntMakeItLanded() throws {
+        let sandbox = try Sandbox()
+        let main = try repo(sandbox)
+        try commit(sandbox, "repo", ".gitattributes", "config.xml merge=ours\n")
+        try commit(sandbox, "repo", "config.xml", "base\n")
+        try git(["-C", sandbox.root + "/feature", "merge", "-q", "main"])
+        try git(["-C", main, "config", "merge.ours.driver", "true"])
+        try commit(sandbox, "feature", "config.xml", "work\n")
+        try commit(sandbox, "repo", "config.xml", "main's own\n")
+        #expect(landing(main, "feature") == .open(commits: 1, base: "main"))
+    }
+
     @Test(.enabled(if: RealGitTests.canUseGit)) func aBranchWithWorkOfItsOwnIsOpen() throws {
         let sandbox = try Sandbox()
         let main = try repo(sandbox)

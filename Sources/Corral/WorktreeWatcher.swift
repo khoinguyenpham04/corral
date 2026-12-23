@@ -23,6 +23,8 @@ final class WorktreeWatcher {
     /// What Corral heard changed, and when it last looked.
     private var freshness = WorktreeFreshness()
     private var progress: DiskReport.Progress?
+    /// Worktrees git lists under another path than the file system's, by the file system's.
+    private var listed: [String: String] = [:]
     private var knownRepos = Set<String>()
     private var checkouts: [Checkout] = []
     private var ready = false
@@ -117,7 +119,7 @@ final class WorktreeWatcher {
     func observe(_ snapshot: Snapshot) {
         let now = Date()
         checkouts = snapshot.checkouts
-        for checkout in snapshot.checkouts where checkout.kind == .worktree { freshness.noteRunning(checkout.path, at: now) }
+        for checkout in snapshot.checkouts where checkout.kind == .worktree { freshness.noteRunning(listed[checkout.path] ?? checkout.path, at: now) }
         // A worktree put back from the Trash gets its git entry back within seconds.
         if hasTrashed, now.timeIntervalSince(settledAt) > 10 { settleTrash() }
         guard ready else { return }
@@ -197,10 +199,11 @@ final class WorktreeWatcher {
                 result.trashed.append(item)
                 justTrashed[item.path] = Date()
                 worktrees.removeAll { $0.path == item.path }
-                hasTrashed = true
                 onChange()
             case let .kept(kept): result.kept.append(kept)
             }
+            // One that stayed may have something left to put right too.
+            hasTrashed = true
             each(outcome)
         }
         return result
@@ -315,6 +318,7 @@ final class WorktreeWatcher {
             discoveredAt = now
             knownRepos.formUnion(found.map(\.repoPath))
             let paths = Set(worktrees.map(\.path))
+            listed = Dictionary(worktrees.compactMap { worktree in worktree.realPath.map { ($0, worktree.path) } }, uniquingKeysWith: { first, _ in first })
             measured = measured.filter { paths.contains($0.key) }
             landings = landings.filter { paths.contains($0.key) }
             checkedAt = checkedAt.filter { paths.contains($0.key) }
@@ -368,7 +372,7 @@ final class WorktreeWatcher {
         let now = Date()
         let running = Set(checkouts.map(\.path))
         let due = worktrees.filter { worktree in
-            guard !running.contains(worktree.path), let entry = measured[worktree.path] else { return false }
+            guard !worktree.isAmong(running), let entry = measured[worktree.path] else { return false }
             return urgent.contains(worktree.path) || freshness.shouldAsk(worktree.path, entry: entry, isOpen: isOpen, now: now)
         }
         guard !due.isEmpty else { return }
@@ -409,7 +413,7 @@ final class WorktreeWatcher {
         guard !measuring, !isLowPower else { return }
         let now = Date()
         let running = Set(checkouts.map(\.path))
-        let idle = worktrees.filter { !running.contains($0.path) }
+        let idle = worktrees.filter { !$0.isAmong(running) }
         // One that couldn't be measured is tried again when it's next found out of date.
         let first = idle.filter { measured[$0.path] == nil && (outdated.contains($0.path) || !freshness.wasMeasured($0.path)) }
         let due = first.isEmpty ? idle.filter { worktree in

@@ -192,6 +192,7 @@ struct WorktreeTrashTests {
 
         var other = try #require(store.trashed.first)
         other.identity?.volume = "00000000-0000-0000-0000-000000000000"
+        other.trashedPath = sandbox.root + "/.Trashes/501/iframe-block"
         store.updateTrashed([other])
         try FileManager.default.removeItem(atPath: trashed.trashedPath)
         WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)

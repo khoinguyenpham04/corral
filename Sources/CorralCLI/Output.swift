@@ -158,6 +158,8 @@ struct Output {
         let note = switch reason {
         case nil: ""
         case .moved?: ". \(branch) has moved on since, so it's detached: git switch \(branch) to catch up"
+        case .ahead?: ". It has new commits that are on no branch yet: git switch -c NAME in it keeps them"
+        case .gone?: ". \(branch) was deleted or renamed, so it's detached"
         case .taken?: ". \(branch) is checked out in another worktree now, so it's detached"
         case .unknown?: ". Git couldn't put it back on \(branch), so it's detached"
         }
@@ -168,7 +170,7 @@ struct Output {
     /// and repo, when it went, what the copy has, and where the worktree is.
     func saved(_ copies: [SavedCopy], in folder: URL) {
         guard !copies.isEmpty else {
-            line(dim("No saved copies. Corral keeps one of each worktree it moves to the Trash, until you delete it."))
+            line(dim("No saved copies. Corral keeps one of each worktree it moves to the Trash, until it's back or you delete the copy."))
             return
         }
         let bytes = Format.bytes(copies.reduce(0) { $0 + $1.plan.bytes })

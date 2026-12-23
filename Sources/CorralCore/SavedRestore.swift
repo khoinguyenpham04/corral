@@ -29,6 +29,7 @@ struct SavedRestore {
             guard let manifest = copies.manifest(copy.folder), manifest.copy.id == copy.id, let kept = copies.location(copy.folder) else {
                 return .failed(Found.at(copy.path) == .folder ? "It's back where it was already." : "Its copy is no longer in Corral's Saved folder.")
             }
+            guard !manifest.isIndexUnreadable else { return failed("A newer Corral made this copy. Update Corral, then restore it.") }
             let result = make(manifest, from: kept)
             guard result.isBack else { return result }
             // On the disk before the copy goes: the worktree may be on another one.
@@ -44,7 +45,7 @@ struct SavedRestore {
         store.trashed.first { $0.id == copy.id || $0.saved == copy.folder }
     }
 
-    private func failed(_ reason: String) -> SavedCopies.Restored { .failed(reason + " Its files are still in the copy.") }
+    private func failed(_ reason: String) -> SavedCopies.Restored { .failed(reason + " What Corral saved from it is still in the copy.") }
 
     /// What an entry is locked with while its worktree is being made, to tell it from one
     /// someone else makes there at the same moment.
@@ -135,8 +136,7 @@ struct SavedRestore {
     /// not, why not.
     private func branch(for copy: SavedCopy) -> (name: String?, reason: WorktreeTrash.OffBranch.Reason?) {
         guard let branch = copy.branch, let common = WorktreeCatalog.commonDir(forRepo: copy.repoPath) else { return (nil, nil) }
-        // Deleted since, as far as git says.
-        guard let tip = entries.tip(common, branch) else { return (nil, .unknown) }
+        guard let tip = entries.tip(common, branch) else { return (nil, .gone) }
         guard tip == copy.commit else { return (nil, .moved) }
         switch entries.checkedOut(copy.repoPath, branch) {
         case false?: return (branch, nil)
@@ -170,7 +170,7 @@ struct SavedRestore {
             } else {
                 away = "\(copy.path) (kept by Corral, \(name.suffix(8)))"
             }
-            guard (try? Data((away + "/.git\n").utf8).write(to: URL(fileURLWithPath: admin + "/gitdir"))) != nil else {
+            guard FileCopy.replace(admin + "/gitdir", with: away + "/.git\n") else {
                 return "Corral couldn't set aside git's old entry for it."
             }
         }
@@ -187,6 +187,8 @@ struct SavedRestore {
         }
         // First what was deleted: a file may have become a folder, or a folder a file.
         for path in copy.plan.deleted {
+            // Behind a symlink is somewhere else, and what's there isn't the worktree's.
+            guard FileCopy.folders(above: path).allSatisfy({ Found.at(root + "/" + $0) == .folder }) else { continue }
             guard clear(root + "/" + path) else { return "Corral couldn't delete \(path) in it again." }
             // The folders it leaves empty go too, as git would have it.
             for folder in FileCopy.folders(above: path).reversed() {
@@ -199,6 +201,12 @@ struct SavedRestore {
             guard FileCopy.makeFolders(for: file.path, under: root, like: kept + "/files"), clear(root + "/" + file.path),
                   FileCopy.copy(source, to: root + "/" + file.path)
             else { return "Corral couldn't put \(file.path) back." }
+        }
+        // Copied by a last look that was cut short before it could list them.
+        let listed = Set(copy.plan.files.map(\.path))
+        for path in SavedCopies.files(in: kept + "/files") where !listed.contains(path) && Paths.name(path) != ".DS_Store" {
+            guard FileCopy.makeFolders(for: path, under: root, like: kept + "/files"), clear(root + "/" + path) else { continue }
+            _ = FileCopy.copy(kept + "/files/" + path, to: root + "/" + path)
         }
         return nil
     }
@@ -252,7 +260,7 @@ struct SavedRestore {
         }
         if !index.intended.isEmpty {
             guard Subprocess.run(
-                git, ["--literal-pathspecs"] + arguments(root) + ["add", "--intent-to-add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                git, ["--literal-pathspecs"] + arguments(root) + ["add", "--intent-to-add", "--force", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"],
                 input: list(index.intended), timeout: 300
             ) != nil else { return false }
         }
