@@ -67,9 +67,9 @@ section { min-height: 115vh; padding: 0 var(--edge); display: flex; align-items:
 .disk [data-words] { position: sticky; top: 36vh; height: max-content; margin-top: 40vh; margin-bottom: 50vh; }
 
 h1, h2 { font-family: Newsreader, "New York", Georgia, serif; font-weight: 400; letter-spacing: -0.032em; text-wrap: balance; }
-h1 { font-size: 90px; line-height: 0.96; margin-left: -4px; white-space: nowrap; }
+h1 { font-size: 88px; line-height: 0.98; margin-left: -4px; white-space: nowrap; }
 h2 { font-size: 64px; line-height: 0.98; margin-left: -2px; }
-h1 + p, h2 + p { margin-top: 24px; max-width: 460px; font-size: 18px; line-height: 1.5; letter-spacing: -0.01em; color: #d2d2d2; text-wrap: pretty; }
+h1 + p, h2 + p { margin-top: 24px; max-width: 500px; font-size: 20px; font-weight: 500; line-height: 1.42; letter-spacing: -0.012em; color: #dcdcdc; text-wrap: pretty; }
 
 .get { margin-top: 36px; }
 .command { display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 6px 0 22px; border-radius: 26px; white-space: nowrap; background: rgb(20 20 20 / 0.72); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); transition: scale 0.16s var(--spring), background-color 0.12s; }
@@ -194,7 +194,7 @@ h3 { margin: 0 18px; font-size: 13px; font-weight: 600; line-height: 28px; }
 
 @media (max-width: 1199px) {
   [data-words] { width: 460px; }
-  h1 { font-size: 76px; }
+  h1 { font-size: 66px; }
   h2 { font-size: 56px; }
 }
 
@@ -208,9 +208,9 @@ h3 { margin: 0 18px; font-size: 13px; font-weight: 600; line-height: 28px; }
   .disk [data-words] { position: static; margin-block: 0; }
   [data-words], .morning [data-words] { width: min(100%, 480px); }
   .morning { min-height: 100svh; padding: 8vh var(--edge) 0; }
-  h1 { font-size: min(80px, 13.3vw); margin-left: -2px; }
-  h2, .morning h2 { font-size: clamp(44px, 12.5vw, 64px); }
-  h1 + p, h2 + p { font-size: 17px; }
+  h1 { font-size: min(72px, 10.6vw); margin-left: -2px; }
+  h2, .morning h2 { font-size: clamp(36px, 11.6vw, 64px); }
+  h1 + p, h2 + p { font-size: 18px; }
   .get { margin-top: 28px; }
 }
 /* Nobody pastes it on a phone. */

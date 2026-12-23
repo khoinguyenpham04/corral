@@ -140,7 +140,7 @@ for (const button of all(".command")) {
 // Corral isn't notarized, so macOS stops a copy that a browser downloaded.
 for (const link of all(".wide-only .download")) {
   link.addEventListener("click", () => {
-    link.closest(".note")!.innerHTML = `<p>macOS will say it can’t verify Corral. Click Done, then <a href="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security">open Privacy &amp; Security</a>, scroll down and click Open Anyway. The command above skips this.</p>`
+    link.closest(".note")!.innerHTML = `<p>macOS blocks it the first time. Click Done, <a href="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security">open Privacy &amp; Security</a>, then click Open Anyway. The command above skips this.</p>`
   })
 }
 
