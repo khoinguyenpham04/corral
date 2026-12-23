@@ -10,7 +10,7 @@ Corral lives in your menu bar. It groups everything running on your Mac by git w
 
 For macOS 14 or later, on Apple Silicon and Intel. Free and open source. This is an early preview.
 
-![Corral's panel open under its menu bar icon](docs/hero.png)
+<img src="docs/hero.png" width="830" alt="Corral's panel open under its menu bar icon, with the sun setting behind a fence">
 
 ## Install
 
@@ -33,6 +33,7 @@ After that, Corral updates itself. When a new version is out, click **Install** 
 - **Leaked servers.** Dev servers still running after their terminal or agent closed are marked, and one button stops them all.
 - **Disk by idle worktree.** The Disk tab lists the worktrees with nothing running in them as Finished, Unfinished or Can't be moved. Finished means every commit is in the main branch, squash merges included, nothing is uncommitted but files tools leave behind, and nobody has touched it for a day. The others say why, like "40 uncommitted files". Each one is named after the Claude Code session that worked in it, or its folder, with the space you get back once the Trash is emptied. Packages pnpm and bun share from their store barely count, so the numbers are often a quarter of what Finder shows; if anything, they're on the low side. When your disk is nearly full, the panel says so.
 - **Move many to the Trash, and get them back.** Search, sort, and select worktrees one by one or a section at a time. **Review** lists what you picked, with each one's size, the files Corral saves first and the commits that stay on its branch. Nothing moves until you confirm there. **Undo** puts them back, and **Recently deleted** restores one even after you've emptied the Trash.
+- **A sky that goes with it.** The sun sets over your worktrees and turns red when memory is short. It's night over the idle ones, and the sun comes up as you move them to the Trash. Hibernate agents, and night falls on them too.
 - **Safe by default.** Stopping takes two clicks. Corral never touches container VMs or sessions an app manages, never hibernates an agent mid-task, and keeps a log of everything it does.
 
 Press **⌃⌥⌘M** to open it from anywhere, and **⌘1** or **⌘2** to switch between memory and disk. Right-click the icon for a quick Hibernate.

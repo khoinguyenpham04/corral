@@ -35,21 +35,25 @@ The panel is 384 points wide, and everything in it starts and ends on a few line
 
 | Line | What's on it |
 | --- | --- |
-| 18 | Headings, checkboxes, chevrons and the footer's first button start here |
-| 40 | Names start here, and so do the icons inside an open row |
+| 18 | Corral's star, headings, checkboxes, chevrons and the footer's first button start here |
+| 40 | Names start here, Corral's own included, and so do the icons inside an open row |
 | 274 | The status of something inside an open row ends here |
 | 302 | A row's buttons end here |
 | 366 | Sizes and the footer's last button end here |
 
 - **Text.** A row says what it is, where it belongs and how much it uses. Anything more goes in a tooltip. Each thing has one name everywhere, in the app and in `corral`: a worktree is Finished, Unfinished or Can't be moved, it's moved to the Trash, and it's restored from Recently deleted.
-- **Colour has a meaning.** Orange (`ember`) is what you can do, red (`coral`) is what can't be undone or was left running, and yellow (`mango`) is what needs you. Everything else is black, white or grey, and flat.
+- **Colour has a meaning.** Orange (`ember`) is what you can do, red (`coral`) is what can't be undone or was left running, yellow (`mango`) is what needs you, and blue (`moon`) is what can sleep. Inside an open row, an icon has the colour of its kind: yellow for servers, purple for builds, red for leaks. An orange star is an agent at work. Everything else is black, white or grey.
+- **One sky.** `Sky.swift` draws the range behind the header, and its hour says what the panel is about: sunset over Memory, red when memory is short, dusk when nothing runs, night over Disk and over agents that were just hibernated, dawn while worktrees move to the Trash. The main button has the sunset's colours, the bright ones only past its words. The README's picture and the installer show the same place, larger. There's no other decoration.
+- **Pixels.** A sky has nine flat colours. Between two of them, pixels take turns in an 8 × 8 pattern, and that's also how one hour gives way to the next. A pixel is 2 points.
+- **Words come first.** The light sinks around the words in the header, and `--check` fails if a letter there or on the main button has less than 4.5:1 contrast with what's behind it, at any hour, in dark or light. With Increase Contrast on, there's no sky.
+- **It costs next to nothing.** The sky moves 12 times a second in a layer of its own, for about 1% of one core or less, and only while the panel is open. In SwiftUI it took a whole core, because every frame drew the panel again. It stands still with Reduce Motion or Low Power Mode on.
 - **One filled button per page.** Stopping takes a second click on the same button. What can be undone takes one click, and the footer offers Undo. Buttons side by side are the same size.
 - **One fact, one place.** An open row leaves its ports and its agents' states to the lines inside it. The number at the top is what the rows under it add up to.
 - **Nothing jumps.** Rows have fixed heights, buttons that show on hover keep their place, and a grey bar stands in for a number until it's known.
 - **Logos.** Apps and agents show their own icon, as macOS draws it.
 - **Sizes.** `Format.bytes` counts memory like Activity Monitor, where 1 GB is 1,073,741,824 bytes. `Format.size` counts files like Finder, where it's 1,000,000,000.
 
-`DesignTests` fails when text joins words with a separator like "·", has a straight apostrophe, is set in capitals, or uses a gradient, a blur or a monospaced font for anything but a port. For the rest, look at the pictures `--previews` draws.
+`DesignTests` fails when text joins words with a separator like "·", has a straight apostrophe, is set in capitals, or uses a smooth gradient, a blur or a monospaced font for anything but a port. For the rest, look at the pictures `--previews` draws.
 
 ## How it works
 

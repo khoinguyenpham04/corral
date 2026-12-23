@@ -4,7 +4,9 @@
 
 A simpler panel, and a way to move many worktrees to the Trash at once: see what's in them first, and get any of them back.
 
-- **A simpler panel.** Every row is a name, where it belongs and how much it uses, and everything lines up. Explanations moved into tooltips. The memory bar, its colours and most counts are gone. Orange is what you can do, red is what can't be undone or was left running, and yellow is what needs you.
+- **A simpler panel.** Every row is a name, where it belongs and how much it uses, and everything lines up. Explanations moved into tooltips. The memory bar and most counts are gone. Orange is what you can do, red is what can't be undone or was left running, yellow is what needs you, and blue is what can sleep.
+- **A sky over the list,** where the lines used to be. The sun sets over Memory and turns red when memory is short. It's night over Disk, and the sun comes up as worktrees move to the Trash. Night falls when you hibernate agents.
+- **A star marks agents that are working,** in a worktree's row and beside the agent inside it.
 - **The number at the top is what your worktrees use,** in the panel, the menu bar and `corral`. It used to include shared services, which have a line of their own.
 - **Logos.** Apps and agents show their own icon.
 - **Finished, Unfinished and Can't be moved.** The Disk tab sorts idle worktrees by whether they're finished. Finished ones have every commit in the main branch, squash and rebase merges included, nothing uncommitted but files tools leave behind, and no edits for a day. Unfinished ones say why, and start unselected. The rest hold something Corral won't move.
