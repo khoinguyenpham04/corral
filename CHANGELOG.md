@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
-A simpler panel, and a way to move many worktrees to the Trash at once: see what's in them first, and get any of them back.
+A simpler panel under a sky of its own, and a way to move many worktrees to the Trash at once: see what's in them first, and get any of them back.
 
 - **A simpler panel.** Every row is a name, where it belongs and how much it uses, and everything lines up. Explanations moved into tooltips. The memory bar and most counts are gone. Orange is what you can do, red is what can't be undone or was left running, yellow is what needs you, and blue is what can sleep.
 - **A sky over the list,** where the lines used to be. The sun sets over Memory and turns red when memory is short. It's night over Disk, and the sun comes up as worktrees move to the Trash. Night falls when you hibernate agents.
