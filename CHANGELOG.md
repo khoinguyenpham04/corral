@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- **Corral has moved to [github.com/noah-pham/corral](https://github.com/noah-pham/corral).** Updates, feedback and the Terminal install now go there directly. Older copies find this version through the old address, so update soon.
+- **Corral has a website:** [corral.noahpham.me](https://corral.noahpham.me).
+
 ## 0.5.1
 
 - **Clicking the menu bar icon again closes the panel.** Letting go of the mouse used to open it right back up.
