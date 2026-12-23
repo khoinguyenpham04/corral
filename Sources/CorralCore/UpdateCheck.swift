@@ -24,7 +24,9 @@ public enum UpdateCheck {
 
 
         ---
-        Corral \(currentVersion) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) · \(machine == "arm64" ? "Apple Silicon" : "Intel")
+        Corral \(currentVersion)
+        macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)
+        \(machine == "arm64" ? "Apple Silicon" : "Intel")
         """
         var components = URLComponents(string: "\(project)/issues/new")!
         components.queryItems = [URLQueryItem(name: "body", value: description)]

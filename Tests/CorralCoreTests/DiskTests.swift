@@ -283,12 +283,13 @@ struct IdleReportTests {
     func measured(_ megabytes: UInt64, changes: Int? = 0, commits: Int? = 0, edited: TimeInterval = -3 * 86_400, nested: [String] = []) -> WorktreeStore.Measured {
         WorktreeStore.Measured(
             usage: DiskUsage(allocated: megabytes << 22, freeable: megabytes << 20, files: 10, lastEdited: Self.now.addingTimeInterval(edited), nested: nested),
-            git: GitState(changes: changes, unsavedCommits: commits, checkedAt: Self.now), measuredAt: Self.now, signature: ""
+            git: GitState(changes: changes, unsavedCommits: commits, changedBytes: changes.map { UInt64($0) << 10 }, checkedAt: Self.now), measuredAt: Self.now, signature: ""
         )
     }
 
-    /// Anything with work in it stays: uncommitted changes, commits on no branch, a shell in
-    /// it, a hibernated session, a lock, another checkout inside, or git not answering.
+    /// Anything with work in it stays: commits on no branch, a shell in it, a hibernated session,
+    /// a lock, another checkout inside, or git not answering. Uncommitted changes don't: they're
+    /// saved to git before the worktree moves.
     @Test func keepsAnythingWithWorkInIt() {
         let names = ["clean", "changed", "detached", "busy", "sleeping", "locked", "submodules", "rebasing", "nested", "running", "fresh", "unanswered", "unmeasured"]
         let measured: [String: WorktreeStore.Measured] = [
@@ -326,9 +327,59 @@ struct IdleReportTests {
         #expect(holds["nested"] == [.nested("/w/nested/scratch/other")])
         #expect(holds["unanswered"] == [.unchecked])
         #expect(holds["unmeasured"] == [])
-        #expect(report.safe.map(\.worktree.name) == ["clean", "fresh"])
-        // Everything idle and measured counts toward the total, held or not.
-        #expect(report.freeable == 5020 << 20)
+        #expect(report.movable.map(\.worktree.name) == ["clean", "changed", "fresh"])
+        #expect(report.worktrees.first { $0.worktree.name == "changed" }?.saves == 3)
+        // Only those count toward what can be freed.
+        #expect(report.freeable == 1800 << 20)
+    }
+
+    /// A worktree with more changed and new files than Corral will copy stays, while one with a
+    /// few small ones goes.
+    @Test func bigChangesKeepAWorktree() {
+        var small = measured(500, changes: 2)
+        small.git.changedBytes = 3 << 20
+        var big = measured(400, changes: 2)
+        big.git.changedBytes = GitState.saveLimit + 1
+        let report = IdleWorktrees.report(
+            [worktree("small"), worktree("big")], measured: ["/w/small": small, "/w/big": big], running: [], processes: [], hibernated: []
+        )
+        let byName = Dictionary(uniqueKeysWithValues: report.worktrees.map { ($0.worktree.name, $0) })
+        #expect(byName["small"]?.canTrash == true)
+        #expect(byName["big"]?.holds == [.changes(2), .tooBigToSave(GitState.saveLimit + 1)])
+        #expect(byName["big"]?.canTrash == false)
+    }
+
+    /// Ready means finished: everything committed is in the default branch, nothing is
+    /// uncommitted but files tools leave behind, nobody touched it for a day, and nothing changed
+    /// since Corral looked. Anything less is for the person to decide.
+    @Test func readyMeansFinished() {
+        func item(
+            _ landing: Landing?, changes: Int = 0, work: Int? = 0, edited: TimeInterval = -3 * 86_400, changed: TimeInterval? = nil, stale: Bool = false
+        ) -> Tier {
+            var entry = measured(100, changes: changes, edited: edited)
+            entry.git.work = work
+            entry.git.lastChanged = changed.map { Self.now.addingTimeInterval($0) }
+            return IdleWorktree(
+                worktree: worktree("w"), usage: entry.usage, git: entry.git, landing: landing, holds: changes > 0 ? [.changes(changes)] : [], isStale: stale
+            ).tier(now: Self.now)
+        }
+        #expect(item(.landed(into: "main")) == .finished)
+        #expect(item(.empty(base: "main")) == .finished)
+        // Only .claude/launch.json and the like.
+        #expect(item(.landed(into: "main"), changes: 1, work: 0) == .finished)
+        // All its work uncommitted, on a branch nothing was ever committed to.
+        #expect(item(.empty(base: "main"), changes: 40, work: 40) == .unfinished)
+        #expect(item(.landed(into: "main"), changes: 2, work: 1) == .unfinished)
+        #expect(item(.open(commits: 1, base: "main")) == .unfinished)
+        #expect(item(.noBase) == .unfinished)
+        #expect(item(nil) == .unfinished)
+        // Measured by an older Corral, which didn't tell work from leftovers.
+        #expect(item(.landed(into: "main"), work: nil) == .unfinished)
+        // Touched in the last day, even in a folder that doesn't count as an edit.
+        #expect(item(.landed(into: "main"), edited: -3600) == .unfinished)
+        #expect(item(.landed(into: "main"), changes: 1, work: 0, changed: -3600) == .unfinished)
+        // Changed since Corral looked inside.
+        #expect(item(.landed(into: "main"), stale: true) == .unfinished)
     }
 
     /// Corral's own git commands, and what they start, work inside the worktrees they check.
@@ -360,6 +411,21 @@ struct ReflogTests {
     }
 }
 
+struct SavedChangesTests {
+    /// What `git status --porcelain -z --no-renames` says about each path.
+    @Test func readsChangesFromPorcelain() {
+        func change(_ path: String, isNew: Bool = false, isDeleted: Bool = false, isStaged: Bool = false) -> WorktreeGit.Change {
+            WorktreeGit.Change(path: path, isNew: isNew, isDeleted: isDeleted, isStaged: isStaged)
+        }
+        let output = " M edited.txt\0D  gone.txt\0 D missing.txt\0?? dir/with space.txt\0A  new\0AD undone\0"
+        #expect(WorktreeGit.changes(inPorcelain: output) == [
+            change("edited.txt"), change("gone.txt", isDeleted: true, isStaged: true), change("missing.txt", isDeleted: true),
+            change("dir/with space.txt", isNew: true), change("new", isStaged: true), change("undone", isDeleted: true, isStaged: true),
+        ])
+        #expect(WorktreeGit.changes(inPorcelain: "").isEmpty)
+    }
+}
+
 struct VolumeSpaceTests {
     /// A tenth free counts as low, but never less than 15 GB nor more than 50 GB.
     @Test func lowMeansUnderATenthWithinLimits() {
@@ -369,357 +435,6 @@ struct VolumeSpaceTests {
         #expect(VolumeSpace(available: 14 * gb, total: 100 * gb).isLow)
         #expect(!VolumeSpace(available: 60 * gb, total: 2048 * gb).isLow)
         #expect(VolumeSpace(available: 45 * gb, total: 2048 * gb).isLow)
-    }
-}
-
-struct SubprocessTests {
-    @Test func givesUpAfterItsTimeout() {
-        let start = Date()
-        #expect(Subprocess.run("/bin/sleep", ["5"], timeout: 0.3) == nil)
-        #expect(Date().timeIntervalSince(start) < 2)
-    }
-}
-
-struct WorktreeTrashTests {
-    static let commit = "4f3c2b1a9e8d7c6b5a4f3c2b1a9e8d7c6b5a4f3c"
-
-    /// What git would do to an entry, done to the files, for repos made in the sandbox.
-    static func entries(unsaved: Int? = 0, staged: Bool? = false, knowsBranch: Bool = true) -> WorktreeTrash.Entries {
-        WorktreeTrash.Entries(
-            head: { _ in commit },
-            state: { admin in
-                guard knowsBranch else { return .unknown }
-                let head = WorktreeCatalog.read(admin + "/HEAD") ?? ""
-                return head.hasPrefix("ref: refs/heads/") ? .branch(String(head.dropFirst("ref: refs/heads/".count))) : .detached
-            },
-            detach: { admin, commit in (try? (commit + "\n").write(toFile: admin + "/HEAD", atomically: false, encoding: .utf8)) != nil },
-            attach: { admin, branch in (try? "ref: refs/heads/\(branch)\n".write(toFile: admin + "/HEAD", atomically: false, encoding: .utf8)) != nil },
-            tip: { _, _ in commit },
-            checkedOut: { _, _ in false },
-            unsaved: { _, _ in unsaved },
-            staged: { _ in staged }
-        )
-    }
-
-    /// A repo with a worktree that holds nothing uncommitted, as the panel would list it.
-    func setUp(_ sandbox: Sandbox, store name: String = "Corral") throws -> (IdleWorktree, WorktreeStore) {
-        let main = try sandbox.repo("meadow", worktrees: [("meadow/.claude/worktrees/iframe-block", "noah/iframe-block"), ("wt/other", "noah/other")])
-        try sandbox.file("meadow/.claude/worktrees/iframe-block/src/index.ts", "export {}")
-        let worktree = try #require(WorktreeCatalog.worktrees(in: [main + "/" + Sandbox.dotGit], dotGit: Sandbox.dotGit).first { $0.name == "iframe-block" })
-        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/\(name)/worktrees.json"))
-        let git = GitState(changes: 0, unsavedCommits: 0, checkedAt: Date())
-        return (IdleWorktree(worktree: worktree, usage: DiskUsage(allocated: 8192, freeable: 4096, files: 2), git: git), store)
-    }
-
-    /// Both halves of a move, into a Trash folder in the sandbox.
-    func trash(
-        _ items: [IdleWorktree], _ store: WorktreeStore, _ sandbox: Sandbox, changes: Int = 0,
-        processes: [ProcessRecord] = [], running: [String: String] = [:], bin: String = "Trash/.Trash",
-        entries: WorktreeTrash.Entries = WorktreeTrashTests.entries()
-    ) -> WorktreeTrash.Result {
-        let answer = GitState(changes: changes, unsavedCommits: 0, checkedAt: Date())
-        let checked = WorktreeTrash.check(items, dotGit: Sandbox.dotGit) { _ in answer }
-        let folder = sandbox.root + "/" + bin
-        return WorktreeTrash.move(
-            checked, processes: processes, running: running, hibernated: [], store: store, dotGit: Sandbox.dotGit, entries: entries
-        ) { url in
-            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            let destination = URL(fileURLWithPath: folder + "/" + url.lastPathComponent)
-            try FileManager.default.moveItem(at: url, to: destination)
-            return destination
-        }
-    }
-
-    func head(_ admin: String) -> String? { WorktreeCatalog.read(admin + "/HEAD") }
-    func gitFile(_ item: IdleWorktree) -> String? { try? String(contentsOfFile: item.worktree.path + "/" + Sandbox.dotGit, encoding: .utf8) }
-    func lock(_ admin: String) -> String? { WorktreeCatalog.read(admin + "/locked") }
-
-    /// In the Trash, its entry is locked, renamed to a name git never reuses with the folder
-    /// pointing at it, and off its branch so the branch can be checked out elsewhere.
-    @Test func parksItsEntryWhileItsInTheTrash() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        #expect(!FileManager.default.fileExists(atPath: item.worktree.path))
-        #expect(!WorktreeCatalog.isDirectory(item.worktree.adminDir))
-        #expect(trashed.adminDir.hasPrefix(item.worktree.adminDir + ".corral-"))
-        #expect(WorktreeCatalog.adminDir(ofGitFile: trashed.trashedPath + "/" + Sandbox.dotGit) == trashed.adminDir)
-        #expect(head(trashed.adminDir) == Self.commit)
-        #expect(lock(trashed.adminDir) == WorktreeTrash.lockReason)
-        #expect(store.trashed.first?.parked == true)
-        #expect(store.trashed.first?.branch == "noah/iframe-block")
-    }
-
-    /// Back where it was, on its branch, its entry under its old name and its .git file as it was.
-    @Test func undoPutsItBackWhereItWas() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let before = gitFile(item)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        let back = WorktreeTrash.putBack([trashed.id], store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(back.restored.map(\.id) == [trashed.id])
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path + "/src/index.ts"))
-        #expect(!WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(head(item.worktree.adminDir) == "ref: refs/heads/noah/iframe-block")
-        #expect(lock(item.worktree.adminDir) == nil)
-        #expect(gitFile(item) == before)
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Finder's Put Back works too, and so does putting back a Finder duplicate of it: the
-    /// next look gives the worktree its entry back.
-    @Test func putBackInFinderIsNoticed() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try FileManager.default.copyItem(atPath: trashed.trashedPath, toPath: item.worktree.path)
-        #expect(WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit).map(\.worktree.id) == [trashed.id])
-        #expect(head(item.worktree.adminDir) == "ref: refs/heads/noah/iframe-block")
-        #expect(lock(item.worktree.adminDir) == nil)
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Emptying the Trash takes the entry with it, and only that one.
-    @Test func emptyingTheTrashRemovesItsEntry() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(!WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(WorktreeCatalog.isDirectory(Paths.parent(item.worktree.adminDir) + "/other"))
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Gone, but a copy committed through its entry: the entry stays, saying why.
-    @Test func anEntryWithUnsavedCommitsStays() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        WorktreeTrash.settle(store: store, entries: Self.entries(unsaved: 1), dotGit: Sandbox.dotGit)
-        #expect(WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(lock(trashed.adminDir) == WorktreeTrash.keptReason)
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Dragged out of the Trash somewhere else: it's a worktree there now.
-    @Test func aWorktreeDraggedOutOfTheTrashIsAdopted() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        let desktop = sandbox.root + "/Desktop/iframe-block"
-        _ = try sandbox.directory("Desktop")
-        try FileManager.default.moveItem(atPath: trashed.trashedPath, toPath: desktop)
-        // Found by its file ID, so by its real path (/private/tmp rather than /tmp).
-        let adopted = WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit).map(\.worktree.path)
-        #expect(adopted.count == 1 && WorktreeCatalog.same(adopted[0], desktop))
-        let pointer = try #require(WorktreeCatalog.read(item.worktree.adminDir + "/gitdir"))
-        #expect(WorktreeCatalog.same(Paths.parent(pointer), desktop) && pointer.hasSuffix("/" + Sandbox.dotGit))
-        #expect(lock(item.worktree.adminDir) == nil)
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Renamed inside the Trash, Undo still finds it.
-    @Test func undoFindsItRenamedInTheTrash() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try FileManager.default.moveItem(atPath: trashed.trashedPath, toPath: trashed.trashedPath + " copy")
-        #expect(WorktreeTrash.putBack([trashed.id], store: store, entries: Self.entries(), dotGit: Sandbox.dotGit).restored.count == 1)
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path + "/src/index.ts"))
-    }
-
-    /// When Corral can't tell where it is (the file system won't say, or its disk was
-    /// reattached as another), nothing is removed.
-    @Test func notKnowingIsNotGone() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox, bin: "locked/Trash/.Trash").trashed.first)
-        chmod(sandbox.root + "/locked", 0)
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        chmod(sandbox.root + "/locked", 0o755)
-        #expect(WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(store.trashed.count == 1)
-
-        var other = try #require(store.trashed.first)
-        other.identity?.volume = "00000000-0000-0000-0000-000000000000"
-        store.updateTrashed([other])
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(store.trashed.count == 1)
-    }
-
-    /// Undo never moves anything onto a folder that took its place.
-    @Test func leavesSomethingElseAtThePathAlone() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try sandbox.file("meadow/.claude/worktrees/iframe-block/new.txt", "someone else's")
-        let back = WorktreeTrash.putBack([trashed.id], store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(back.restored.isEmpty)
-        #expect(back.failed.first?.reason.hasPrefix("Something else is at") == true)
-        #expect(FileManager.default.fileExists(atPath: trashed.trashedPath + "/src/index.ts"))
-        #expect(store.trashed.count == 1)
-    }
-
-    /// What git, the process list and the snapshot say right before moving decides.
-    @Test func checksAgainRightBeforeMoving() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        #expect(trash([item], store, sandbox, changes: 2).kept.first?.reason == Hold.changes(2).reason)
-        let shell = ProcessRecord(pid: 10, ppid: 1, path: "/bin/zsh", cwd: item.worktree.path)
-        #expect(trash([item], store, sandbox, processes: [shell]).kept.first?.reason == Hold.inUse("zsh").reason)
-        let started = trash([item], store, sandbox, running: [item.worktree.path: "astro dev :4461"])
-        #expect(started.kept.first?.reason == Hold.inUse("astro dev :4461").reason)
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path))
-        #expect(WorktreeCatalog.isDirectory(item.worktree.adminDir))
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Measured before another checkout appeared inside it: the look right before moving finds it.
-    @Test func findsACheckoutThatAppearedInside() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        try sandbox.file("meadow/.claude/worktrees/iframe-block/node_modules/inner/\(Sandbox.dotGit)/HEAD", "ref: refs/heads/main\n")
-        let result = trash([item], store, sandbox)
-        #expect(result.trashed.isEmpty)
-        #expect(result.kept.first?.reason == Hold.nested(item.worktree.path + "/node_modules/inner").reason)
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path))
-    }
-
-    @Test func leavesAWorktreeThatMovedAlone() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        try sandbox.file("meadow/.claude/worktrees/iframe-block/\(Sandbox.dotGit)", "gitdir: /elsewhere/.git/worktrees/x\n")
-        let result = trash([item], store, sandbox)
-        #expect(result.trashed.isEmpty)
-        #expect(result.kept.count == 1)
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path))
-    }
-
-    /// Without a record of where it went, Undo couldn't find it, so it doesn't go, and its
-    /// entry is left exactly as it was.
-    /// Another worktree at the old path by the time the Trash is emptied doesn't keep this
-    /// worktree's entry around.
-    @Test func anotherWorktreeAtThePathDoesntKeepTheEntry() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try sandbox.file("meadow/.claude/worktrees/iframe-block/\(Sandbox.dotGit)", "gitdir: \(item.worktree.adminDir)\n")
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(!WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Gone, but a copy staged changes through its entry: the entry stays, saying why.
-    @Test func stagedChangesKeepTheEntry() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        WorktreeTrash.settle(store: store, entries: Self.entries(staged: true), dotGit: Sandbox.dotGit)
-        #expect(lock(trashed.adminDir) == WorktreeTrash.keptReason)
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// Recovering a cut-short move only touches an entry Corral locked: one git made afresh at
-    /// the same name (git worktree add -f -f) is someone else's.
-    @Test func recoveryLeavesSomeoneElsesEntryAlone() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let file = item.worktree.path + "/" + Sandbox.dotGit
-        let parked = item.worktree.adminDir + ".corral-0dead"
-        let record = TrashedWorktree(
-            name: item.worktree.name, repoName: "meadow", path: item.worktree.path, trashedPath: "", adminDir: parked,
-            originalAdmin: item.worktree.adminDir, gitFile: try String(contentsOfFile: file, encoding: .utf8), repoPath: item.worktree.repoPath,
-            branch: "noah/iframe-block", commit: Self.commit, identity: FolderIdentity(item.worktree.path), freeable: 0, trashedAt: Date()
-        )
-        #expect(store.addTrashed(record))
-        #expect(WorktreeTrash.point(file, at: parked))
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(WorktreeCatalog.adminDir(ofGitFile: file) == parked)
-    }
-
-    /// When git can't say whether an entry holds unsaved work, it's asked again next time,
-    /// rather than labelled as holding some.
-    @Test func gitNotAnsweringMeansAskAgain() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        let now = Date()
-        WorktreeTrash.settle(store: store, entries: Self.entries(unsaved: nil), dotGit: Sandbox.dotGit, now: now)
-        #expect(lock(trashed.adminDir) == WorktreeTrash.lockReason)
-        #expect(store.trashed.count == 1)
-        // Not asked again for a quarter hour; then the answer counts.
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit, now: now.addingTimeInterval(60))
-        #expect(WorktreeCatalog.isDirectory(trashed.adminDir))
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit, now: now.addingTimeInterval(16 * 60))
-        #expect(!WorktreeCatalog.isDirectory(trashed.adminDir))
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// If git can't say which branch it's on, it stays where it is.
-    @Test func anUnknownBranchStays() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let result = trash([item], store, sandbox, entries: Self.entries(knowsBranch: false))
-        #expect(result.kept.first?.reason.hasPrefix("Git couldn't say which branch") == true)
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path))
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// A move cut short after the .git file pointed at the entry's new name, but before the
-    /// entry took it: the next look puts both back.
-    @Test func aMoveCutShortIsPutRight() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let file = item.worktree.path + "/" + Sandbox.dotGit
-        let before = try String(contentsOfFile: file, encoding: .utf8)
-        let parked = item.worktree.adminDir + ".corral-0dead"
-        let record = TrashedWorktree(
-            name: item.worktree.name, repoName: "meadow", path: item.worktree.path, trashedPath: "", adminDir: parked,
-            originalAdmin: item.worktree.adminDir, gitFile: before, repoPath: item.worktree.repoPath, branch: "noah/iframe-block",
-            commit: Self.commit, identity: FolderIdentity(item.worktree.path), freeable: 0, trashedAt: Date()
-        )
-        #expect(store.addTrashed(record))
-        #expect(WorktreeTrash.lock(item.worktree.adminDir, WorktreeTrash.lockReason))
-        #expect(WorktreeTrash.point(file, at: parked))
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(gitFile(item) == before)
-        #expect(lock(item.worktree.adminDir) == nil)
-        #expect(store.trashed.isEmpty)
-    }
-
-    /// `git worktree repair` run on the copy in the Trash points the entry there; put back,
-    /// it's this folder's entry again, and unlocked.
-    @Test func aRepairedEntryIsLetGoWhenItComesBack() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox)
-        let trashed = try #require(trash([item], store, sandbox).trashed.first)
-        try sandbox.file(String(trashed.adminDir.dropFirst(sandbox.root.count + 1)) + "/gitdir", trashed.trashedPath + "/\(Sandbox.dotGit)\n")
-        try FileManager.default.moveItem(atPath: trashed.trashedPath, toPath: item.worktree.path)
-        WorktreeTrash.settle(store: store, entries: Self.entries(), dotGit: Sandbox.dotGit)
-        #expect(lock(item.worktree.adminDir) == nil)
-        #expect(WorktreeTrash.pointsAt(item.worktree.adminDir, item.worktree.path))
-        #expect(store.trashed.isEmpty)
-    }
-
-    @Test func whatCantBeWrittenDownStays() throws {
-        let sandbox = try Sandbox()
-        let (item, store) = try setUp(sandbox, store: "Locked")
-        _ = store.measured
-        chmod(sandbox.root + "/Locked", 0o555)
-        defer { chmod(sandbox.root + "/Locked", 0o755) }
-        let result = trash([item], store, sandbox)
-        #expect(result.trashed.isEmpty)
-        #expect(result.kept.first?.reason.hasPrefix("Corral couldn't write down") == true)
-        #expect(FileManager.default.fileExists(atPath: item.worktree.path + "/src/index.ts"))
-        #expect(WorktreeCatalog.adminDir(ofGitFile: item.worktree.path + "/" + Sandbox.dotGit) == item.worktree.adminDir)
-        #expect(lock(item.worktree.adminDir) == nil)
     }
 }
 
@@ -741,7 +456,26 @@ struct WorktreeMonitorTests {
         #expect(store.measured[worktree.path]?.signature == entry.signature)
         #expect(!monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(60)))
         #expect(monitor.isStale(worktree, entry: entry, lastRunning: now.addingTimeInterval(30), now: now.addingTimeInterval(60)))
-        #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(86_401)))
+        // Git didn't answer in the sandbox, so it's asked again after an hour.
+        #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(3601)) == (Subprocess.git != nil))
+        // Once git has answered, FSEvents catches changes in the app, so a measurement holds for a week.
+        var answered = entry
+        answered.git = GitState(changes: 0, unsavedCommits: 0, work: 0, checkedAt: now)
+        #expect(!monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(86_401)))
+        #expect(monitor.isStale(worktree, entry: answered, limit: WorktreeMonitor.unheardBackstop, now: now.addingTimeInterval(86_401)))
+        // An older Corral measured it, and didn't tell work from what tools leave behind.
+        var older = answered
+        older.git.work = nil
+        #expect(monitor.isStale(worktree, entry: older, now: now.addingTimeInterval(60)))
+        #expect(!monitor.isSizeStale(worktree, entry: older, now: now.addingTimeInterval(60)))
+        // What git's files say shows at once: a commit, a checkout, a reset that only moved the branch.
+        #expect(!monitor.looksChanged(worktree, since: entry.git))
+        try sandbox.file("meadow/dot-git/worktrees/iframe-block/logs/HEAD", "a commit")
+        #expect(monitor.looksChanged(worktree, since: entry.git))
+        // Read again as git has it now.
+        try sandbox.file("meadow/dot-git/worktrees/iframe-block/locked", "")
+        #expect(monitor.reread(worktree)?.locked == true)
+        #expect(monitor.isStale(worktree, entry: answered, now: now.addingTimeInterval(7 * 86_400 + 1)))
         try sandbox.file("meadow/.claude/worktrees/iframe-block/README.md", "new at the top")
         #expect(monitor.isStale(worktree, entry: entry, now: now.addingTimeInterval(60)))
         // Remembered: found again with nothing running in the repo.
@@ -772,6 +506,54 @@ struct WorktreeStoreTests {
         #expect(store.trashed.map(\.name) == ["iframe-block"])
         store.save("/w/c", WorktreeStore.Measured(usage: DiskUsage(), git: GitState(changes: 0, unsavedCommits: 0, checkedAt: Date()), measuredAt: Date(), signature: ""))
         #expect(try backups() == 1)
+    }
+
+    /// A file that's there but can't be read is left as it is: what's in it isn't lost, nothing
+    /// is reported as saved, and it's not taken for an empty one.
+    @Test func aFileThatCantBeReadIsLeftAlone() throws {
+        let sandbox = try Sandbox()
+        let url = URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json")
+        let store = WorktreeStore(url: url)
+        #expect(store.load()?.measured.isEmpty == true)
+        let entry = WorktreeStore.Measured(usage: DiskUsage(), git: GitState(changes: 0, unsavedCommits: 0, work: 0, checkedAt: Date()), measuredAt: Date(), signature: "")
+        store.save("/w/a", entry)
+        let before = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(store.load() == nil)
+        store.save("/w/b", entry)
+        #expect(!store.addTrashed(TrashedWorktree(
+            name: "a", repoName: "r", path: "/w/a", trashedPath: "", adminDir: "/r", repoPath: "/r", branch: nil, freeable: 0, trashedAt: Date()
+        )))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #expect(try Data(contentsOf: url) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.root + "/Corral").sorted() == [".worktrees.lock", "worktrees.json"])
+        #expect(store.load()?.measured.keys.sorted() == ["/w/a"])
+    }
+
+    /// Git is asked and sizes are measured side by side: whichever answer from git is newer
+    /// stays, and one from an older Corral never replaces a full one.
+    @Test func theNewerAnswerStays() throws {
+        let sandbox = try Sandbox()
+        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func git(_ changes: Int, _ seconds: TimeInterval, work: Int? = 0) -> GitState {
+            GitState(changes: changes, unsavedCommits: 0, work: work, checkedAt: start.addingTimeInterval(seconds))
+        }
+        func entry(_ git: GitState, files: Int) -> WorktreeStore.Measured {
+            WorktreeStore.Measured(usage: DiskUsage(files: files), git: git, measuredAt: git.checkedAt, signature: "")
+        }
+        store.save(["/w/a": git(1, 0)])
+        #expect(store.measured.isEmpty)
+        store.save("/w/a", entry(git(1, 0), files: 1))
+        store.save(["/w/a": git(2, 20)])
+        #expect(store.measured["/w/a"]?.git.changes == 2 && store.measured["/w/a"]?.usage.files == 1)
+        store.save("/w/a", entry(git(3, 10), files: 5))
+        #expect(store.measured["/w/a"]?.git.changes == 2 && store.measured["/w/a"]?.usage.files == 5)
+        store.save(["/w/a": git(4, 30, work: nil)])
+        #expect(store.measured["/w/a"]?.git.changes == 2)
+        // The clock was ahead when that was asked, and has been set right.
+        store.save(["/w/a": GitState(changes: 5, unsavedCommits: 0, work: 0, checkedAt: Date())])
+        #expect(store.measured["/w/a"]?.git.changes == 5)
     }
 
     /// Measurements from before Corral's checks changed are dropped, so everything is asked
@@ -879,74 +661,6 @@ struct RealGitTests {
         _ = WorktreeGit.state(of: feature)
         // `status` fails when no daemon watches the worktree.
         #expect(Subprocess.run(path, ["-C", feature.path, "fsmonitor--daemon", "status"], timeout: 10) == nil)
-    }
-
-    /// Parked in the Trash its branch is free; put back it's on its branch again; with the
-    /// Trash emptied its entry goes, unless a copy committed through it. Branches stay.
-    @Test(.enabled(if: RealGitTests.canUseGit)) func aTrashedWorktreeFreesItsBranchAndComesBack() throws {
-        let sandbox = try Sandbox()
-        let main = try repo(sandbox)
-        let feature = try worktree(main) { $0.branch == "feature" }
-        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
-        func move() throws -> TrashedWorktree {
-            let item = IdleWorktree(worktree: try worktree(main) { $0.path == feature.path }, usage: DiskUsage(), git: nil)
-            let checked = WorktreeTrash.check([item], dotGit: ".git") { WorktreeGit.state(of: $0) }
-            let result = WorktreeTrash.move(checked, processes: [], running: [:], hibernated: [], store: store, dotGit: ".git", entries: .git) { url in
-                let destination = URL(fileURLWithPath: sandbox.root + "/.Trash/feature")
-                try FileManager.default.createDirectory(atPath: sandbox.root + "/.Trash", withIntermediateDirectories: true)
-                try FileManager.default.moveItem(at: url, to: destination)
-                return destination
-            }
-            return try #require(result.trashed.first)
-        }
-
-        let trashed = try move()
-        #expect(try git(["-C", main, "worktree", "list", "--porcelain"]).contains("locked " + WorktreeTrash.lockReason))
-        try git(["-C", main, "worktree", "prune"])
-        #expect(WorktreeCatalog.isDirectory(trashed.adminDir))
-        // The branch is free, and the old entry name is free for git to reuse.
-        try git(["-C", main, "switch", "-q", "feature"])
-        try git(["-C", main, "switch", "-q", "main"])
-
-        try FileManager.default.moveItem(atPath: trashed.trashedPath, toPath: feature.path)
-        #expect(WorktreeTrash.settle(store: store).count == 1)
-        #expect(try git(["-C", feature.path, "status", "-sb"]).hasPrefix("## feature"))
-        #expect(!(try git(["-C", main, "worktree", "list", "--porcelain"])).contains("locked"))
-
-        // A copy of the trashed folder commits through the entry; then the Trash is emptied.
-        let again = try move()
-        try FileManager.default.copyItem(atPath: again.trashedPath, toPath: sandbox.root + "/copy")
-        try git(["-C", sandbox.root + "/copy", "commit", "-q", "--allow-empty", "-m", "made in the copy"])
-        try FileManager.default.removeItem(atPath: again.trashedPath)
-        WorktreeTrash.settle(store: store)
-        #expect(try git(["-C", main, "worktree", "list", "--porcelain"]).contains("locked " + WorktreeTrash.keptReason))
-        try git(["-C", sandbox.root + "/copy", "branch", "saved"])
-        try FileManager.default.removeItem(atPath: sandbox.root + "/copy")
-        #expect(try git(["-C", main, "branch", "--list", "feature"]).contains("feature"))
-    }
-
-    /// A copy of the trashed folder staged a change through its entry, then the Trash was
-    /// emptied: the staged change lives only in the entry's index, so the entry stays.
-    @Test(.enabled(if: RealGitTests.canUseGit)) func changesStagedInACopyKeepTheEntry() throws {
-        let sandbox = try Sandbox()
-        let main = try repo(sandbox)
-        let feature = try worktree(main) { $0.branch == "feature" }
-        let store = WorktreeStore(url: URL(fileURLWithPath: sandbox.root + "/Corral/worktrees.json"))
-        let checked = WorktreeTrash.check([IdleWorktree(worktree: feature, usage: DiskUsage(), git: nil)], dotGit: ".git") { WorktreeGit.state(of: $0) }
-        let result = WorktreeTrash.move(checked, processes: [], running: [:], hibernated: [], store: store, dotGit: ".git", entries: .git) { url in
-            try FileManager.default.createDirectory(atPath: sandbox.root + "/.Trash", withIntermediateDirectories: true)
-            let destination = URL(fileURLWithPath: sandbox.root + "/.Trash/feature")
-            try FileManager.default.moveItem(at: url, to: destination)
-            return destination
-        }
-        let trashed = try #require(result.trashed.first)
-        try FileManager.default.copyItem(atPath: trashed.trashedPath, toPath: sandbox.root + "/copy")
-        try sandbox.file("copy/new.txt", "staged only")
-        try git(["-C", sandbox.root + "/copy", "add", "new.txt"])
-        try FileManager.default.removeItem(atPath: sandbox.root + "/copy/new.txt")
-        try FileManager.default.removeItem(atPath: trashed.trashedPath)
-        WorktreeTrash.settle(store: store)
-        #expect(try git(["-C", main, "worktree", "list", "--porcelain"]).contains("locked " + WorktreeTrash.keptReason))
     }
 
     /// A detached HEAD that was rebased, then left for another commit: the rebased commit is

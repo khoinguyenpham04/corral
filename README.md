@@ -4,11 +4,13 @@
 
 **See which worktree is eating your memory or your disk, and put idle coding agents to sleep.**
 
-Corral lives in your menu bar. It groups everything running on your Mac by git worktree, so agents, dev servers, build watchers and forgotten servers each show up where they belong, and you can free their memory in a click. Worktrees you're done with show how much disk they hold, and once everything in one is committed, it can go to the Trash in two clicks. Everything stays on your Mac.
+Corral lives in your menu bar. It groups everything running on your Mac by git worktree, so agents, dev servers, build watchers and forgotten servers each show up where they belong, and you can free their memory in a click. Worktrees you're done with show how much disk they hold, and you can move as many as you like to the Trash at once: Corral shows you what's in each one first, and keeps a copy of anything git doesn't have. Everything stays on your Mac.
 
-**[Download Corral for macOS](https://github.com/khoinguyenpham04/corral/releases/latest)** · macOS 14 or later · Apple Silicon and Intel · Free and open source · Early preview
+**[Download Corral for macOS](https://github.com/khoinguyenpham04/corral/releases/latest)**
 
-![Corral's panel open under its menu bar icon](docs/hero.jpg)
+For macOS 14 or later, on Apple Silicon and Intel. Free and open source. This is an early preview.
+
+<img src="docs/hero.png" width="830" alt="Corral's panel open under its menu bar icon, with the sun setting behind a fence">
 
 ## Install
 
@@ -24,12 +26,14 @@ After that, Corral updates itself. When a new version is out, click **Install** 
 
 ## What it does
 
-- **Memory by worktree.** One bar splits your memory into agents, dev servers, builds and shared services, with a piece for each worktree: hover a row and its pieces light up. Each row has the same split as a thin rail beside it. Click a row to see what runs inside.
-- **Ports at a glance.** Every dev server shows the port it listens on, read from macOS rather than guessed from its command line. Click a port to open it in your browser.
-- **Agents by name.** Sessions show their titles and whether they're working, idle or waiting for you. A ☾ marks worktrees with idle agents; click it to hibernate them.
+- **Memory by worktree.** Every worktree with something running in it, biggest first. Click one to see its servers, builds and agents, and what each of them uses.
+- **Ports.** Every dev server shows the port it listens on, read from macOS rather than guessed from its command line. Click a port to open it in your browser.
+- **Agents by name.** Sessions show their title and whether they're working, idle or waiting for you. A ☾ marks worktrees with idle agents; click it to hibernate them.
 - **Hibernate and Wake.** One click stops idle agents and frees their memory. Their sessions stay on disk, so Wake picks up where you left off.
-- **Leaked servers.** Dev servers still running after their terminal or agent closed are marked Leaked, and one button stops them all.
-- **Disk by idle worktree.** The Disk tab lists worktrees with nothing running in them, biggest first, by the space removing each frees once the Trash is emptied. Packages pnpm and bun share from their store barely count, so the numbers are often a quarter of what Finder shows; if anything, they're on the low side. When your disk is nearly full, the panel says so.
+- **Leaked servers.** Dev servers still running after their terminal or agent closed are marked, and one button stops them all.
+- **Disk by idle worktree.** The Disk tab lists the worktrees with nothing running in them as Finished, Unfinished or Can't be moved. Finished means every commit is in the main branch, squash merges included, nothing is uncommitted but files tools leave behind, and nobody has touched it for a day. The others say why, like "40 uncommitted files". Each one is named after the Claude Code session that worked in it, or its folder, with the space you get back once the Trash is emptied. Packages pnpm and bun share from their store barely count, so the numbers are often a quarter of what Finder shows; if anything, they're on the low side. When your disk is nearly full, the panel says so.
+- **Move many to the Trash, and get them back.** Search, sort, and select worktrees one by one or a section at a time. **Review** lists what you picked, with each one's size, the files Corral saves first and the commits that stay on its branch. Nothing moves until you confirm there. **Undo** puts them back, and **Recently deleted** restores one even after you've emptied the Trash.
+- **A sky that goes with it.** The sun sets over your worktrees and turns red when memory is short. It's night over the idle ones, and the sun comes up as you move them to the Trash. Hibernate agents, and night falls on them too.
 - **Safe by default.** Stopping takes two clicks. Corral never touches container VMs or sessions an app manages, never hibernates an agent mid-task, and keeps a log of everything it does.
 
 Press **⌃⌥⌘M** to open it from anywhere, and **⌘1** or **⌘2** to switch between memory and disk. Right-click the icon for a quick Hibernate.
@@ -48,16 +52,18 @@ People who don't use worktrees still see their biggest apps, under "Other apps".
 
 ## From the terminal
 
-The welcome card, or **Settings → Command line**, adds `corral` to your terminal:
+**Settings → Command line tool → Install** adds `corral` to your terminal:
 
 ```text
 corral                 worktrees, what runs in them, and their memory
-corral agents --idle   agent sessions idle past the threshold
+corral agents --idle   idle agents, and how long each has been idle
 corral hibernate       stop idle agents (--dry-run to preview)
-corral wake            resume the hibernated session for this directory
-corral disk            idle worktrees, by the disk space each would free
-corral log             everything Corral stopped, hibernated or woke
-corral status          one line for prompts and tmux: "21.1 GB · ☾6"
+corral wake            wake the hibernated agent in this directory
+corral disk            idle worktrees: which are finished, and what each frees
+corral saved           recently deleted worktrees
+corral restore NAME    bring one of them back, from the Trash or from its copy
+corral log             everything Corral stopped, hibernated, woke or deleted
+corral status          one line for prompts and tmux: "15.1 GB  ☾6"
 ```
 
 ## Safety and privacy
@@ -66,10 +72,12 @@ Corral is an early preview, built to be safe to leave running.
 
 - **It looks; you decide.** Corral reads the list of running processes the way Activity Monitor does. Nothing it sees leaves your Mac, and it never asks for your password.
 - **Nothing stops by accident.** Stopping takes two clicks and Hibernate has Undo. Corral never touches container VMs or sessions an app manages, never hibernates an agent mid-task, and logs everything it does under **Activity**.
-- **Uncommitted work never goes to the Trash.** A worktree can go only when git says everything in it is committed and nothing is running in it; commits on no branch, a hibernated session, a lock or another checkout inside keep it where it is. Corral asks git again right before moving anything, and never deletes a commit or a branch. Files git ignores, like `.env`, go with the folder, as they would from Finder. Git's record of the worktree is kept until you empty the Trash, so Undo, or Put Back in Finder, brings it back where it was, on its branch when that's still free.
+- **Your work is copied before a worktree moves.** Corral keeps a copy of everything in it that git doesn't have: changed and new files, what's staged, and files git ignores that nothing would make again, like `.env` or a local database. It looks once more after the move and adds anything written meanwhile. If any of that can't be copied, or there's new work in it since you looked, the worktree stays. The copies are ordinary files in `~/Library/Application Support/Corral/Saved`, outside your repository. Each stays until its worktree is back or you delete it, and they take disk space once the Trash is emptied. Ignored files over 5 MB aren't copied, and neither are folders tools rebuild, like `node_modules`; they go to the Trash with the worktree, and Corral names the big ones first. A worktree's own git settings and its sparse checkout aren't kept either.
+- **Some worktrees never move.** A worktree stays where it is while something runs in it, and when it has commits on no branch, a hibernated session, a git lock, a merge or rebase under way, submodules with history or files of their own, another checkout inside, or more than 100 MB of changed and new files. Corral asks git again right before each move, and never deletes a commit or a branch.
+- **It can come back.** Until you empty the Trash, Undo, or Put Back in Finder, brings a worktree back where it was, on its branch when that's still free. After that, Restore checks it out again and puts its files back.
 - **Want to just look first?** Turn on **Settings → Read-only**, and Corral can't stop or move anything.
-- **Checked updates.** Once a day Corral asks GitHub whether a new version is out. It needs no account, that's its only network request, and you can turn it off. Every install and update is checked against its published SHA-256 fingerprint, and your current version stays in place until the new one is ready.
-- **Easy to remove.** **Settings → Uninstall** moves Corral to the Trash and removes its settings, data, `corral` command and login item. Worktrees it moved to the Trash keep their git entries, locked, with a note saying how to bring them back.
+- **Checked updates.** Once a day Corral asks GitHub whether a new version is out. It needs no account and you can turn it off. Corral makes no other network request; in a partial clone, git may fetch files it's missing when you restore a worktree. Every install and update is checked against its published SHA-256 fingerprint, and your current version stays in place until the new one is ready.
+- **Easy to remove.** **Settings → Uninstall Corral** moves it to the Trash and removes its settings, data, `corral` command and login item. Its copies of deleted worktrees stay, and it says where. Worktrees still in the Trash keep their git entries, locked, with a note saying how to bring them back.
 - **Nothing hidden.** All the code is here, and [docs/DEVELOPING.md](docs/DEVELOPING.md) shows how to build Corral yourself.
 
 Found a problem or have an idea? **⋯ → Send Feedback…** opens a [GitHub issue](https://github.com/khoinguyenpham04/corral/issues) with your versions filled in.

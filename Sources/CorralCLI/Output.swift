@@ -21,11 +21,8 @@ struct Output {
 
     func tint(_ bucket: Bucket, _ text: String) -> String {
         switch bucket {
-        case .agents: paint(text, "38;2;255;82;20")
-        case .stacks: paint(text, "38;2;255;184;52")
-        case .build: paint(text, "38;2;189;122;255")
         case .leaked: paint(text, "38;2;255;105;103")
-        case .shared, .other: dim(text)
+        default: dim(text)
         }
     }
 
@@ -45,23 +42,22 @@ struct Output {
     func list(_ snapshot: Snapshot, idleAfter: TimeInterval) {
         let now = Date()
         let system = snapshot.system
-        var header = bold("Corral") + dim(" · ") + Format.bytes(snapshot.trackedMemory) + dim(" in worktrees")
-        header += dim(" · pressure ") + (system.pressure == .normal ? system.pressure.rawValue : ember(system.pressure.rawValue))
-        if system.swapUsed > 0 { header += dim(" · swap ") + Format.bytes(system.swapUsed) }
-        line(header)
+        let total = snapshot.checkouts.isEmpty
+            ? bold(Format.bytes(system.used)) + dim(" of \(Format.capacity(system.physical)) used")
+            : bold(Format.bytes(snapshot.checkoutMemory)) + dim(" in worktrees")
+        line(total + (system.pressure.label.map { moon("  " + $0) } ?? ""))
         line("")
 
-        if snapshot.checkouts.isEmpty { line(dim("  Nothing is running in a git checkout.")) }
+        if snapshot.checkouts.isEmpty { line(dim("Nothing is running in a worktree.")) }
         let nameWidth = max(24, width - 46)
         for checkout in snapshot.checkouts {
-            let idle = checkout.agents.filter { ($0.agent?.idleFor(now: now) ?? 0) >= idleAfter }.count
-            var context: [String] = []
-            if checkout.kind == .worktree { context.append(checkout.repoName) }
-            if checkout.kind == .main { context.append("main checkout") }
-            if checkout.kind == .project { context.append("not in git") }
-            if let edited = checkout.lastEdited { context.append("edited " + Format.ago(now.timeIntervalSince(edited))) }
-            let moonText = idle > 0 ? moon(" ☾\(idle)") : ""
-            line(bold(fit(checkout.name, nameWidth)) + dim(fit(context.joined(separator: " · "), 30)) + right(Format.bytes(checkout.memory), 9) + moonText)
+            let idle = checkout.agents.filter { $0.agent?.isIdle(for: idleAfter, now: now) == true }.count
+            let place = switch checkout.kind {
+            case .main: checkout.branch
+            case .worktree: checkout.repoName
+            case .project: nil as String?
+            }
+            line(bold(fit(checkout.name, nameWidth)) + dim(fit(place ?? "", 30)) + right(Format.bytes(checkout.memory), 9) + (idle > 0 ? moon(" ☾\(idle)") : ""))
             for group in checkout.groups where group.memory >= 5 << 20 || group.agent != nil {
                 groupLine(group, now: now, nameWidth: nameWidth)
             }
@@ -69,54 +65,50 @@ struct Output {
 
         if !snapshot.shared.isEmpty {
             line("")
-            line(bold(fit("Shared", nameWidth)) + dim(fit("not tied to one checkout", 30)) + right(Format.bytes(snapshot.sharedMemory), 9))
+            line(bold(fit("Shared services", nameWidth)) + fit("", 30) + right(Format.bytes(snapshot.sharedMemory), 9))
             for group in snapshot.shared.prefix(8) { groupLine(group, now: now, nameWidth: nameWidth) }
         }
 
         line("")
-        line(bold(fit("Other apps", nameWidth)) + dim(fit("everything else you run", 30)) + right(Format.bytes(snapshot.elsewhereMemory), 9))
+        line(bold(fit("Other apps", nameWidth)) + fit("", 30) + right(Format.bytes(snapshot.elsewhereMemory), 9))
         for app in snapshot.elsewhere.prefix(6) {
-            let count = app.processCount > 1 ? "\(app.processCount) processes" : ""
-            line("  " + fit(app.name, nameWidth - 2) + dim(fit(count, 30)) + right(Format.bytes(app.memory), 9))
+            line("  " + fit(app.name, nameWidth - 2) + fit("", 30) + right(Format.bytes(app.memory), 9))
         }
 
-        let idle = snapshot.agents.filter { ($0.agent?.canHibernate ?? false) && ($0.agent?.idleFor(now: now) ?? 0) >= idleAfter }
+        let idle = snapshot.agents.filter { $0.agent?.canHibernate == true && $0.agent?.isIdle(for: idleAfter, now: now) == true }
+        guard !idle.isEmpty else { return }
         line("")
-        if idle.isEmpty {
-            line(dim("No agents idle for \(Format.duration(idleAfter)) or more."))
-        } else {
-            let freed = Format.bytes(idle.reduce(0) { $0 + $1.memory })
-            line(moon("☾ ") + "\(idle.count) idle agent\(idle.count == 1 ? "" : "s") · \(freed)" + dim("  →  ") + bold("corral hibernate"))
-        }
+        let freed = Format.bytes(idle.reduce(0) { $0 + $1.memory })
+        line(moon("☾ ") + "\(idle.count) idle agent\(idle.count == 1 ? " uses" : "s use") \(freed). Free it with " + bold("corral hibernate"))
     }
 
     func groupLine(_ group: ProcessGroup, now: Date, nameWidth: Int) {
-        let kind: String
-        var status: String
-        switch group.bucket {
-        case .agents: kind = "agent"
-        case .stacks: kind = "stack"
-        case .build: kind = "build"
-        case .shared: kind = "shared"
-        case .leaked: kind = "leaked"
-        case .other: kind = "other"
+        let kind = switch group.bucket {
+        case .agents: "agent"
+        case .stacks: "server"
+        case .build: "build"
+        case .shared: "shared"
+        case .leaked: "leaked"
+        case .other: "other"
         }
-        var working = false
+        let status: String
         if let agent = group.agent {
-            working = agent.state == .working
-            let idle = agent.state == .waiting ? "needs you" : Format.idle(agent.idleFor(now: now)).lowercased()
-            status = agent.host.name + " · " + (working ? "working" : idle)
+            status = switch agent.state {
+            case .working: "working"
+            case .waiting: "needs you"
+            case .idle: Format.idle(agent.idleFor(now: now)).lowercased()
+            }
         } else if group.isOrphaned {
-            status = "orphaned · started " + Format.ago(now.timeIntervalSince(group.startedAt))
+            status = "started " + Format.ago(now.timeIntervalSince(group.startedAt))
         } else {
-            status = group.detail ?? ""
+            status = ""
         }
         let cell = fit(status, 30)
-        line("  " + tint(group.bucket, fit(kind, 7)) + fit(group.displayTitle, nameWidth - 9) + (working ? ember(cell) : dim(cell)) + right(Format.bytes(group.memory), 9))
+        line("  " + tint(group.bucket, fit(kind, 8)) + fit(group.displayTitle, nameWidth - 10) + (group.agent?.state == .waiting ? moon(cell) : dim(cell)) + right(Format.bytes(group.memory), 9))
     }
 
     func agents(_ groups: [ProcessGroup], snapshot: Snapshot) {
-        if groups.isEmpty { line(dim("No agent sessions running.")); return }
+        if groups.isEmpty { line(dim("No agents are running.")); return }
         for group in groups { agentLine(group, snapshot: snapshot) }
     }
 
@@ -124,62 +116,102 @@ struct Output {
         guard let agent = group.agent else { return }
         let now = Date()
         let place = snapshot.checkout(containing: group.id)?.name ?? "—"
-        let state = agent.state == .working ? ember(fit("working", 12))
+        let state = agent.state == .working ? fit("working", 12)
             : agent.state == .waiting ? moon(fit("needs you", 12)) : fit(Format.idle(agent.idleFor(now: now)).lowercased(), 12)
         let id = dim(fit(String(group.rootPID), 7))
         line(id + fit(agent.displayTitle, max(20, width - 70)) + "  " + state + dim(fit(agent.host.name, 16)) + dim(fit(place, 22)) + right(Format.bytes(group.memory), 9))
     }
 
-    /// "Oct 16 15:02  stopped     astro dev :4323     post-haste      2.3 GB  from the panel".
-    func activityLine(_ entry: ActivityEntry) {
-        let date = entry.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    /// "Oct 16      15:02  stopped     astro dev :4323     post-haste      2.3 GB  from the panel".
+    /// `copies` are the names of the saved copies there still are.
+    func activityLine(_ entry: ActivityEntry, copies: Set<String>) {
+        let day = entry.date.formatted(.dateTime.month(.abbreviated).day())
+        let time = entry.date.formatted(date: .omitted, time: .shortened)
         let verb: String
         switch entry.action {
-        case .hibernated: verb = moon(fit("hibernated", 12))
-        case .stopped: verb = ember(fit("stopped", 12))
-        case .failed: verb = paint(fit("didn't stop", 12), "38;2;255;105;103")
-        case .woke: verb = fit("woke", 12)
-        case .forgot: verb = dim(fit("forgot", 12))
-        case .trashed: verb = paint(fit("trashed", 12), "38;2;255;105;103")
-        case .restored: verb = fit("put back", 12)
+        case .hibernated: verb = fit("hibernated", 16)
+        case .stopped: verb = fit("stopped", 16)
+        case .failed: verb = moon(fit("didn’t stop", 16))
+        case .woke: verb = fit("woke", 16)
+        case .forgot: verb = fit("removed", 16)
+        case .trashed: verb = fit("moved to Trash", 16)
+        case .restored: verb = fit("restored", 16)
         }
-        let memory = [.woke, .forgot, .restored].contains(entry.action) ? "" : Format.bytes(entry.memory)
-        line(dim(fit(date, 15)) + verb + fit(entry.title, max(20, width - 76)) + dim(fit(entry.checkout ?? "", 22)) + right(memory, 8) + "  " + dim(entry.source.label))
+        let memory = switch entry.action {
+        case .woke, .forgot, .restored: ""
+        case .trashed: Format.size(entry.memory)
+        case .hibernated, .stopped, .failed: Format.bytes(entry.memory)
+        }
+        line(dim(fit(day, 9) + right(time, 8) + "  ") + verb + fit(entry.title, max(20, width - 84)) + dim(fit(entry.checkout ?? "", 22)) + right(memory, 8) + "  " + dim(entry.source.label))
+        // What's in its copy, and how to get it back while the copy is still there.
+        guard let saved = entry.saved, copies.contains(saved.copy) else { return }
+        let restore = "corral restore " + saved.copy.suffix(8)
+        line(String(repeating: " ", count: 35) + dim((entry.savedSummary.map { $0 + ", " } ?? "") + "get it back with " + restore))
     }
 
-    /// Idle worktrees, biggest first, by what moving each to the Trash frees.
+    /// "Restored table-color to ~/dev/meadow/.claude/worktrees/table-color", and why it isn't on its branch.
+    func restored(_ name: String, to path: String, branch: String?, reason: WorktreeTrash.OffBranch.Reason? = nil) {
+        let note = reason.map { ". " + $0.note(branch: branch) } ?? ""
+        line("Restored " + bold(name) + dim(" to " + Format.path(path) + note))
+    }
+
+    /// The worktrees there's still a copy of, newest first: what `corral restore` takes, its name
+    /// and repo, when it went, what the copy has, and where the worktree is.
+    func saved(_ copies: [SavedCopy], in folder: URL) {
+        guard !copies.isEmpty else {
+            line(dim("No deleted worktrees. Ones you move to the Trash in Corral show up here."))
+            return
+        }
+        line(bold("Recently deleted"))
+        let nameWidth = min(max(20, width - 84), max(12, (copies.map(\.label.count).max() ?? 0) + 2))
+        let now = Date()
+        for copy in copies {
+            var what = copy.plan.summary.map { "saved " + $0 } ?? ""
+            if !copy.plan.leftOut.isEmpty { what += (what.isEmpty ? "" : ", ") + "\(copy.plan.leftOut.count) not saved" }
+            line(
+                dim(fit(String(copy.folder.suffix(8)), 10)) + fit(copy.label, nameWidth) + dim(fit(copy.repoName, 16))
+                    + dim(fit(Format.ago(now.timeIntervalSince(copy.cleanedAt)), 12)) + dim(fit(copy.isInTrash ? "in the Trash" : "", 14)) + what
+            )
+        }
+        line("")
+        line(dim("Bring one back with ") + bold("corral restore NAME") + dim(", or its ID. The saved files are in " + Format.path(folder.path)))
+    }
+
+    /// Idle worktrees by section, each biggest first by what moving it to the Trash frees.
     func disk(_ report: DiskReport) {
         let items = report.worktrees
         guard !items.isEmpty else {
-            line(dim("No idle worktrees. Corral looks in repos it has seen something run in, and in agents' worktree folders."))
+            line(dim("No idle worktrees."))
             return
         }
         let now = Date()
-        line(bold("Idle worktrees") + dim(" · \(items.count) with nothing running in them · removing them all would free ") + Format.bytes(report.freeable))
-        line("")
-        let nameWidth = max(24, width - 60)
-        for item in items {
-            var context = [item.worktree.repoName]
-            if let manager = item.worktree.manager { context.append(manager) }
-            let hold = item.holds.first
-            if let hold {
-                context.append(hold.caption)
-            } else if let edited = item.usage?.lastEdited {
-                context.append("edited " + Format.ago(now.timeIntervalSince(edited)))
+        let movable = report.movable.count
+        if movable > 0 { line(bold(Format.size(report.freeable)) + dim(" in \(movable == 1 ? "1 idle worktree" : "\(movable) idle worktrees")")) }
+        // Names get the room they need and the reason gets the rest.
+        let nameWidth = min(max(24, width - 64), max(16, (items.map(\.worktree.label.count).max() ?? 0) + 2))
+        let repoWidth = min(22, (items.map(\.worktree.repoName.count).max() ?? 0) + 2)
+        let reasonWidth = max(34, width - nameWidth - repoWidth - 9)
+        let tiers = Dictionary(grouping: items) { $0.tier(now: now) }
+        for tier in Tier.allCases {
+            guard let rows = tiers[tier] else { continue }
+            let title = switch tier {
+            case .finished: "Finished"
+            case .unfinished: "Unfinished"
+            case .blocked: "Can’t be moved"
             }
-            let cell = fit(context.joined(separator: " · "), 38)
-            let size = item.usage.map { Format.bytes($0.freeable) } ?? "—"
-            // Not when pnpm's or bun's packages were left out of what it takes on disk.
-            let shared = item.usage.map { $0.shared >= 100 << 20 && $0.sampled != true ? dim("  of " + Format.bytes($0.allocated)) : "" } ?? ""
-            line(fit(item.worktree.name, nameWidth) + (hold == nil ? dim(cell) : moon(cell)) + right(size, 9) + shared)
+            line("")
+            line(bold(title))
+            for item in rows {
+                let worktree = item.worktree
+                let reason = fit(item.reason(now: now) ?? (tier == .blocked ? "Not checked yet" : ""), reasonWidth)
+                line(fit(worktree.label, nameWidth) + dim(fit(worktree.repoName, repoWidth)) + dim(reason) + right(item.usage.map { Format.size($0.freeable) } ?? "", 9))
+                // Where a worktree is, when it's called something else than its folder.
+                if worktree.title != nil { line(dim("  " + Format.path(worktree.path))) }
+            }
         }
+        guard let finished = tiers[.finished] else { return }
         line("")
-        let safe = report.safe
-        if !safe.isEmpty {
-            let freed = Format.bytes(safe.reduce(0) { $0 + ($1.usage?.freeable ?? 0) })
-            line("\(safe.count) can go to the Trash and free \(freed)" + dim(": the Disk tab in Corral's panel."))
-        }
-        line(dim("Sizes are what moving to the Trash frees. Files shared with other copies, like pnpm's store, stay, so they don't count."))
+        line("\(finished.count == 1 ? "1 is" : "\(finished.count) are") finished. Move \(finished.count == 1 ? "it" : "them") to the Trash on Corral’s Disk tab to free \(Format.size(DiskReport.freeable(finished))).")
     }
 
     func recordLine(_ record: HibernationRecord) {

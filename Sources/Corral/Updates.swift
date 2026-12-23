@@ -28,21 +28,19 @@ final class Updates {
     }
 
     /// Checks now and says what it found, for the menu's "Check for Updates" and Settings. A
-    /// check someone asked for brings back an update they put off with Later.
+    /// check someone asked for brings back an update they put away.
     @discardableResult
-    func check(manual: Bool = true) async -> String {
-        let current = UpdateCheck.currentVersion
+    func check(manual: Bool = true) async -> (message: String, detail: String?) {
         guard let released = await UpdateCheck.released() else {
-            return "Couldn't check. It needs the network and git."
+            return ("Couldn’t check for updates", "It needs the network and git.")
         }
-        guard let latest = released.max(by: { UpdateCheck.isNewer($1, than: $0) }) else { return "No releases yet." }
-        guard UpdateCheck.isNewer(latest, than: current) else {
+        guard let latest = released.max(by: { UpdateCheck.isNewer($1, than: $0) }), UpdateCheck.isNewer(latest, than: UpdateCheck.currentVersion) else {
             model.update = nil
-            return "You're up to date: \(current) is the newest."
+            return ("Corral is up to date", nil)
         }
         if manual { settings.skippedUpdate = nil }
         model.update = UpdateCheck.Release(version: latest)
-        return "Corral \(latest) is available."
+        return ("Corral \(latest) is available", nil)
     }
 
     /// Installs a release with the installer inside Corral.app, which quits this copy and opens

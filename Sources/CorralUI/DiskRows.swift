@@ -1,176 +1,414 @@
 import CorralCore
 import SwiftUI
 
-/// The Disk tab: linked worktrees with nothing running in them, biggest first by what moving
-/// each to the Trash frees. Ones holding work that isn't committed stay put, and say why.
+/// The Disk tab: linked worktrees with nothing running in them, in sections you choose from,
+/// and the ones deleted lately. While some are being reviewed, that takes the list's place.
 struct DiskPage: View {
     let model: PanelModel
 
-    /// How many show before "N more".
-    static let preview = 7
-
     var body: some View {
-        VStack(spacing: 0) {
-            Banners(model: model)
-            if let report = model.disk, !report.worktrees.isEmpty {
-                let all = report.worktrees
-                let rest = all.dropFirst(Self.preview)
-                VStack(spacing: 0) {
-                    ForEach(model.showsAllWorktrees ? all : Array(all.prefix(Self.preview))) { item in
-                        DiskRow(item: item, model: model, measuring: report.progress != nil).id(item.id)
-                    }
-                    if !rest.isEmpty {
-                        MoreLink(title: "\(rest.count) more · \(Format.bytes(DiskReport.freeable(Array(rest))))", open: model.showsAllWorktrees) {
-                            model.showsAllWorktrees.toggle()
-                        }
-                    }
-                }
-                .padding(8)
-            } else {
-                DiskEmpty(looking: model.disk == nil)
+        if let review = model.review {
+            ReviewPage(review: review, model: model).transition(Motion.page(from: .trailing))
+        } else {
+            VStack(spacing: 0) {
+                Notices(model: model)
+                DiskListView(model: model)
             }
+            .transition(Motion.page(from: .leading))
         }
     }
 }
 
-/// One idle worktree: a rail in ink if it's safe to remove or mango hatch if it holds work,
-/// its name, what holds it or when it was edited, and what it frees.
-struct DiskRow: View {
-    @Environment(\.palette) private var palette
-    @Environment(Focus.self) private var focus
-    @Environment(\.opening) private var opening
-    let item: IdleWorktree
+struct DiskListView: View {
     let model: PanelModel
-    /// Measuring is under way, so one without a size yet is next; otherwise it's waiting (Low Power Mode).
-    var measuring = true
+    @Environment(\.opening) private var opening
+
+    var body: some View {
+        let list = model.list
+        VStack(spacing: 0) {
+            if model.disk == nil {
+                SkeletonRows(hasHeading: true).padding(.top, 6)
+            } else if !model.query.isEmpty, list.entries.isEmpty {
+                EmptyLine(text: "Nothing matches “\(model.query)”")
+            } else {
+                if list.total == 0 { EmptyLine(text: "No idle worktrees") }
+                Windowed(entries: list.entries, offsets: list.offsets, model: model, start: model.listReturn) { model.listTop = $0 } row: { entry in
+                    line(entry)
+                }
+            }
+        }
+        .padding(.bottom, 6)
+        .onHover { model.pointsAtList = $0 }
+        .onChange(of: opening) { model.pointsAtList = false }
+    }
+
+    @ViewBuilder private func line(_ entry: DiskList.Entry) -> some View {
+        let focused = model.stop == .list && model.cursor == entry.id
+        Group {
+            switch entry {
+            case let .section(section): SectionLine(section: section, model: model)
+            case let .row(item, section, repo, dated): DiskRow(item: item, section: section, repo: repo, dated: dated, height: entry.height, model: model)
+            case let .copy(copy): SavedRow(copy: copy, model: model)
+            case let .more(section, count, open):
+                ShowMore(count: count, open: open) { withAnimation(Motion.layout) { model.toggleCap(section.name) } }
+            }
+        }
+        .overlay { if focused { KeyRing(radius: 10).padding(.top, entry.gap).padding(.horizontal, Metrics.gutter) } }
+        .id(entry.id)
+    }
+}
+
+/// A list whose lines all have known heights, so only the ones near the visible part exist:
+/// a thousand rows open as fast as ten. The rest is empty space of the right height.
+struct Windowed<Entry: Identifiable, Row: View>: View where Entry.ID == String {
+    /// How far the list scrolls before it looks again at which lines it needs, and how much
+    /// it keeps ready past each edge.
+    static var step: CGFloat { 300 }
+    static var margin: CGFloat { 250 }
+
+    let entries: [Entry]
+    let offsets: [CGFloat]
+    let model: PanelModel
+    /// Where the list starts out scrolled to.
+    let start: CGFloat
+    let scrolled: (CGFloat) -> Void
+    let row: (Entry) -> Row
+    /// Which step the top of the visible part is in.
+    @State private var top: Int
+    /// Exactly where it is, for deciding whether a line needs scrolling to.
+    @State private var position = Position()
+
+    @MainActor private final class Position {
+        var offset: CGFloat = 0
+    }
+
+    init(
+        entries: [Entry], offsets: [CGFloat], model: PanelModel, start: CGFloat = 0, scrolled: @escaping (CGFloat) -> Void = { _ in },
+        @ViewBuilder row: @escaping (Entry) -> Row
+    ) {
+        self.entries = entries
+        self.offsets = offsets
+        self.model = model
+        self.start = start
+        self.scrolled = scrolled
+        self.row = row
+        _top = State(initialValue: Int(max(0, start) / Self.step))
+    }
+
+    var body: some View {
+        let from = CGFloat(top) * Self.step
+        let shown = model.scrolls
+            ? DiskList.visible(offsets, from: from - Self.margin, to: from + Self.step + model.maxListHeight + Self.margin)
+            : 0..<entries.count
+        VStack(spacing: 0) {
+            Color.clear.frame(height: offsets[shown.lowerBound])
+            ForEach(entries[shown]) { entry in
+                row(entry)
+            }
+            Color.clear.frame(height: offsets[entries.count] - offsets[shown.upperBound])
+        }
+        // The line the keyboard is on stays in view.
+        .onChange(of: model.cursor) {
+            guard model.stop == .list, let cursor = model.cursor, let index = entries.firstIndex(where: { $0.id == cursor }) else { return }
+            let height = min(model.maxListHeight - (model.showsTools ? DiskTools.height : 0), offsets[entries.count])
+            if offsets[index] < position.offset {
+                model.scrollRequest = ScrollRequest(mark: .line(cursor), toTop: true)
+            } else if offsets[index + 1] > position.offset + height {
+                model.scrollRequest = ScrollRequest(mark: .line(cursor), toTop: false)
+            }
+        }
+        // Marks to scroll to, since the line itself may not exist yet.
+        .overlay(alignment: .topLeading) { mark(ListMark.start, at: start, height: 1) }
+        .overlay(alignment: .topLeading) {
+            if model.stop == .list, let index = entries.firstIndex(where: { $0.id == model.cursor }) {
+                mark(ListMark.line(entries[index].id), at: offsets[index], height: offsets[index + 1] - offsets[index])
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { -$0.frame(in: .named(PanelBody.listSpace)).minY } action: { offset in
+            position.offset = offset
+            scrolled(offset)
+            let step = Int(max(0, offset) / Self.step)
+            if step != top { top = step }
+        }
+    }
+
+    private func mark(_ id: ListMark, at y: CGFloat, height: CGFloat) -> some View {
+        Color.clear.frame(width: 1, height: height).id(id).padding(.top, y).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct ScrollRequest: Equatable {
+    let mark: ListMark
+    /// It's above what shows, so it comes in at the top; otherwise at the bottom.
+    let toTop: Bool
+}
+
+enum ListMark: Hashable {
+    /// Where the list was when the review took its place.
+    case start
+    /// The line the keyboard is on. Named, so it's a new mark each time and never an old place.
+    case line(String)
+}
+
+/// A section's name. The ones to choose from can be checked all at once, and the others open.
+private struct SectionLine: View {
+    let section: DiskList.Section
+    let model: PanelModel
     @State private var hovering = false
 
-    private var armID: String { "trash:" + item.id }
+    var body: some View {
+        let isChecking = model.disk?.progress != nil
+        let title = DiskText.title(section.id, isChecking: isChecking)
+        Group {
+            if section.id.folds {
+                FoldRow(title: title, open: section.isOpen) { withAnimation(Motion.layout) { model.toggleSection(section.id) } }
+            } else {
+                Heading(title: title, actionTitle: model.isCheckable(section.id) ? (model.allChecked(section) ? "Deselect all" : "Select all") : nil) {
+                    withAnimation(Motion.swap) { model.toggleAll(section) }
+                }
+            }
+        }
+        .onHover { hovering = $0 }
+        .lazyHelp(hovering) { DiskText.help(section.id, isChecking: isChecking) }
+        .padding(.top, section.gap)
+    }
+}
+
+/// One idle worktree: a checkbox if Corral can move it, its name over its repository, and what
+/// moving it frees over why it isn't finished. With one repository there's no need to name it,
+/// and the reason goes under the name. A click anywhere on the row checks it.
+private struct DiskRow: View {
+    @Environment(\.palette) private var palette
+    let item: IdleWorktree
+    let section: DiskList.SectionID
+    let repo: String?
+    let dated: Bool
+    let height: CGFloat
+    let model: PanelModel
+    @State private var hovering = false
 
     var body: some View {
         let moving = model.trashing.contains(item.id)
-        let canTrash = model.canAct && item.canTrash && !moving
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.worktree.name)
-                    .font(Typeface.title)
-                    .foregroundStyle(palette.text)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                status(moving: moving).font(Typeface.status).lineLimit(1)
-            }
-            .padding(.leading, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(alignment: .leading) { rail.frame(width: 3) }
-            HStack(spacing: 9) {
-                if canTrash, hovering || model.armed == armID {
-                    TwoClickCapsule(
-                        id: armID, model: model, title: "Trash", armedTitle: "Trash?", small: true,
-                        help: "Move it to the Trash. Its branch stays.",
-                        armedHelp: "Click again to move it to the Trash. Its branch stays; files git ignores, like .env, go with it."
-                    ) {
-                        model.actions.trash([item])
-                    }
-                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+        let checkable = model.isCheckable(section) && !moving
+        let checked = checkable && model.isChecked(item, in: section)
+        let note = moving ? "Moving…" : note
+        let toggle = { withAnimation(Motion.swap) { model.setChecked([item], !checked) } }
+        Row(height: height, action: checkable ? toggle : nil) { _ in
+            HStack(spacing: 0) {
+                ZStack {
+                    if checkable { CheckMark(on: checked) }
                 }
-                Text(item.usage.map { Format.bytes($0.freeable) } ?? "—")
-                    .font(Typeface.number)
-                    .foregroundStyle(palette.text)
-                    .contentTransition(.numericText(value: Double(item.usage?.freeable ?? 0)))
-                    .frame(minWidth: 50, alignment: .trailing)
+                .frame(width: Metrics.textInset, alignment: .leading)
+                if height == Metrics.singleRow {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        title
+                        Spacer(minLength: 0)
+                        size
+                    }
+                } else {
+                    RowLines { title } value: { size } detail: {
+                        Text(repo ?? note ?? "").truncationMode(.middle).foregroundStyle(palette.text2)
+                    } note: {
+                        Text(repo == nil ? "" : note ?? "").foregroundStyle(palette.text2)
+                    }
+                }
             }
-            .animation(Motion.swap, value: model.armed == armID)
-            .animation(Motion.swap, value: moving)
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? palette.hover : .clear))
-        .contentShape(Rectangle())
-        .onHover { inside in
-            withAnimation(Motion.hover) {
-                hovering = inside
-                if !inside, model.armed == armID { model.disarm() }
-            }
-            focus.hover("disk:" + item.id, inside)
-        }
-        .onChange(of: opening) { hovering = false }
-        .help(tooltip)
-        .accessibilityElement(children: .combine)
-        .accessibilityActions {
-            if canTrash { Button("Move to Trash…") { model.actions.confirmTrash([item]) } }
-        }
+        .onHover { hovering = $0 }
+        .lazyHelp(hovering) { DiskText.tooltip(item, now: model.now) }
         .contextMenu {
-            Button("Reveal in Finder") { model.actions.reveal(item.worktree.path) }
+            Button("Show in Finder") { model.actions.reveal(item.worktree.path) }
             Button("Open in Terminal") { model.actions.openTerminal(item.worktree.path) }
             Button("Copy Path") { model.actions.copy(item.worktree.path) }
-            if canTrash {
+            if checkable {
                 Divider()
-                Button("Move to Trash…") { model.actions.confirmTrash([item]) }
+                Button("Move to Trash…") { model.actions.review([item]) }
             }
         }
-    }
-
-    @ViewBuilder private var rail: some View {
-        if !item.holds.isEmpty {
-            Hatch(color: palette.mango).clipShape(RoundedRectangle(cornerRadius: 1.5, style: .continuous))
-        } else {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(item.canTrash ? palette.text3 : palette.quiet)
+        .accessibilityElement(children: .ignore)
+        .spoken(
+            item.worktree.label, [
+                checkable ? (checked ? "checked" : "unchecked") : nil, repo, note, dated ? item.reason(now: model.minute) : nil,
+                item.usage.map { Format.size($0.freeable) },
+            ].compactMap { $0 }.joined(separator: ", "), isToggle: checkable
+        )
+        .accessibilityAction { if checkable { model.setChecked([item], !checked) } }
+        .accessibilityActions {
+            if checkable { Button("Move to Trash…") { model.actions.review([item]) } }
+            Button("Show in Finder") { model.actions.reveal(item.worktree.path) }
+            Button("Open in Terminal") { model.actions.openTerminal(item.worktree.path) }
+            Button("Copy path") { model.actions.copy(item.worktree.path) }
         }
     }
 
-    @ViewBuilder private func status(moving: Bool) -> some View {
-        if moving {
-            Text("Moving…").foregroundStyle(palette.ember)
-        } else if let hold = item.holds.first {
-            Text(hold.caption).foregroundStyle(palette.mangoText)
-        } else if let usage = item.usage {
-            let about = [item.worktree.repoName, item.worktree.manager, usage.lastEdited.map { "edited " + Format.ago(model.now.timeIntervalSince($0)) }]
-            Text(about.compactMap { $0 }.joined(separator: " · ")).foregroundStyle(palette.text2)
-        } else {
-            Text(measuring ? "Measuring…" : "Not measured yet").foregroundStyle(palette.text3)
-        }
+    private var title: some View { WorktreeTitle(item.worktree.label, isFolder: item.worktree.title == nil) }
+
+    /// What moving it frees, or a grey bar until that's known.
+    @ViewBuilder private var size: some View {
+        if let usage = item.usage { Bytes(onDisk: usage.freeable) } else { SkeletonBar(width: 42, height: 9) }
     }
 
-    /// Everything the row leaves out: where it is, its branch and the tool that made it, what
-    /// it takes on disk, and why it stays if it does.
-    private var tooltip: String {
-        let worktree = item.worktree
-        var lines = [Format.path(worktree.path)]
-        var about = [worktree.repoName, worktree.branch.map { "branch \($0)" } ?? "detached HEAD"]
-        if let manager = worktree.manager { about.append("made by \(manager)") }
-        lines.append(about.joined(separator: " · "))
-        if let usage = item.usage {
-            var line = "Moving it to the Trash frees \(Format.bytes(usage.freeable)) once you empty the Trash."
-            if usage.sampled == true {
-                line += " Its packages are shared with pnpm's or bun's store, so they stay."
-            } else if usage.shared >= 100 << 20 {
-                line += " The rest of its \(Format.bytes(usage.allocated)) on disk is shared with other copies, like pnpm's store, so it stays."
-            }
-            lines.append(line)
-            if let edited = usage.lastEdited { lines.append("Last edited \(Format.ago(model.now.timeIntervalSince(edited))).") }
-        }
-        if let hold = item.holds.first { lines.append(hold.caption + ": " + hold.reason) }
-        return lines.joined(separator: "\n")
+    /// Why it isn't finished, or when it was last edited when that's what the list goes by.
+    private var note: String? {
+        if dated, section != .tier(.blocked), let touched = item.lastTouched { return "Edited " + Format.ago(model.minute.timeIntervalSince(touched)) }
+        return item.reason(now: model.minute)
     }
 }
 
-struct DiskEmpty: View {
+/// What a worktree is called: its session's title, or its folder, cut in the middle, where a
+/// folder's name says least.
+struct WorktreeTitle: View {
     @Environment(\.palette) private var palette
-    let looking: Bool
+    let label: String
+    let isFolder: Bool
+
+    init(_ label: String, isFolder: Bool) {
+        self.label = label
+        self.isFolder = isFolder
+    }
 
     var body: some View {
-        VStack(spacing: 9) {
-            Sparkle().stroke(palette.ember, lineWidth: 1).frame(width: 20, height: 20)
-            Text(looking ? "Looking for idle worktrees…" : "No idle worktrees").font(Typeface.title).foregroundStyle(palette.text)
-            if !looking {
-                Text("Linked worktrees with nothing running in them show up here, with what moving each to the Trash frees.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(palette.text3)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 260)
+        Text(label).font(Typeface.title).foregroundStyle(palette.text).lineLimit(1).truncationMode(isFolder ? .middle : .tail)
+    }
+}
+
+/// A worktree that was deleted, and the button that brings it back.
+private struct SavedRow: View {
+    @Environment(\.palette) private var palette
+    let copy: SavedCopy
+    let model: PanelModel
+    @State private var hovering = false
+
+    var body: some View {
+        let returning = model.restoring.contains(copy.id)
+        let asks = model.armed == PanelModel.armID(copy)
+        Row { _ in
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    WorktreeTitle(copy.label, isFolder: copy.title == nil).frame(height: Metrics.titleLine)
+                    Text(copy.repoName).font(Typeface.detail).foregroundStyle(palette.text2).lineLimit(1).frame(height: Metrics.detailLine)
+                }
+                .padding(.leading, Metrics.textInset)
+                Spacer(minLength: 0)
+                if model.canAct {
+                    // Both in one place, so the row keeps its width whichever it is.
+                    ZStack(alignment: .trailing) {
+                        Button("Delete permanently?") { model.pressDelete(copy) }
+                            .buttonStyle(CapsuleStyle(kind: .danger, small: true))
+                            .help("Click again to delete the files Corral saved. The worktree can’t be restored after that.")
+                            .opacity(asks ? 1 : 0)
+                            .allowsHitTesting(asks)
+                        Button { model.actions.restore(copy) } label: { SteadyLabel(text: returning ? "Restoring…" : "Restore", longest: "Restoring…") }
+                            .buttonStyle(CapsuleStyle(small: true))
+                            .disabled(returning)
+                            .opacity(asks ? 0 : 1)
+                            .allowsHitTesting(!asks)
+                    }
+                    .frame(width: asks ? nil : 90, alignment: .trailing)
+                }
             }
         }
-        .padding(.vertical, 28)
-        .frame(maxWidth: .infinity)
+        .onHover { hovering = $0 }
+        .lazyHelp(hovering) { DiskText.tooltip(copy, now: model.now) }
+        .contextMenu {
+            Button("Show Saved Files in Finder") { model.actions.revealSaved(copy) }
+            Button("Copy Path") { model.actions.copy(copy.path) }
+            if model.canAct {
+                Divider()
+                Button(copy.isInTrash ? "Delete Permanently (Empty the Trash First)" : "Delete Permanently…") { model.pressDelete(copy) }
+                    .disabled(copy.isInTrash)
+            }
+        }
+        .animation(Motion.swap, value: asks)
+        .accessibilityElement(children: .ignore)
+        .spoken(copy.label, [copy.repoName, returning ? "restoring" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityActions {
+            if model.canAct, !returning { Button("Restore") { model.actions.restore(copy) } }
+            Button("Show saved files in Finder") { model.actions.revealSaved(copy) }
+            Button("Copy path") { model.actions.copy(copy.path) }
+            if model.canAct, !copy.isInTrash { Button(asks ? "Delete it now" : "Delete permanently…") { model.pressDelete(copy) } }
+        }
+    }
+}
+
+extension View {
+    /// What VoiceOver says for a row. It reads a value only from something that can be changed,
+    /// so for the rest everything goes in the name.
+    func spoken(_ label: String, _ value: String, isToggle: Bool = false) -> some View {
+        accessibilityLabel(isToggle || value.isEmpty ? label : label + ", " + value)
+            .accessibilityValue(isToggle ? value : "")
+            .accessibilityAddTraits(isToggle ? [.isButton, .isToggle] : .isStaticText)
+    }
+}
+
+// MARK: Search and sort
+
+/// Find a worktree among many, and the order they come in.
+struct DiskTools: View {
+    static let height: CGFloat = 40
+
+    @Environment(\.palette) private var palette
+    @Bindable var model: PanelModel
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                field.font(Typeface.body).foregroundStyle(palette.text).background(alignment: .leading) {
+                    // Drawn here: a text field gives its own prompt the text's colour.
+                    if model.query.isEmpty { Text("Search").font(Typeface.body).foregroundStyle(palette.text3).accessibilityHidden(true) }
+                }
+                if !model.query.isEmpty {
+                    IconButton(symbol: "xmark", help: "Clear search") { withAnimation(Motion.layout) { model.query = "" } }
+                }
+            }
+            .padding(.leading, 13)
+            .padding(.trailing, 3)
+            .frame(height: Metrics.control)
+            .background(Capsule().fill(palette.control))
+            .overlay { if typing { KeyRing(radius: Metrics.control / 2) } }
+            sort
+        }
+        .padding(.horizontal, Metrics.inset)
+        .frame(height: Self.height)
+        .onChange(of: model.stop == .search) { _, search in if typing != search { typing = search } }
+        .onChange(of: typing) {
+            if typing { model.focusSearch() } else if model.stop == .search { model.leaveSearch() }
+        }
+    }
+
+    @ViewBuilder private var field: some View {
+        if model.scrolls {
+            TextField("Search", text: $model.query, prompt: Text(""))
+                .textFieldStyle(.plain)
+                .focused($typing)
+                .accessibilityLabel("Search")
+                .help("Names, repositories and branches")
+        } else {
+            Text(model.query).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var sort: some View {
+        Button { model.opensMenu = .sort } label: {
+            HStack(spacing: 5) {
+                // As wide as the longest order, so the search field beside it keeps its size.
+                ZStack(alignment: .leading) {
+                    ForEach(DiskSort.allCases, id: \.self) { Text($0.label).hidden() }
+                    Text(model.settings.diskSort.label)
+                }
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(palette.text2)
+            }
+            .font(Typeface.body)
+        }
+        .buttonStyle(CapsuleStyle())
+        .accessibilityLabel("Sort")
+        .accessibilityValue(model.settings.diskSort.label)
+        .keyRing(model.stop == .sort)
+        .popUpMenu(.sort, model: model) {
+            DiskSort.allCases.map { sort in
+                PopUpItem(sort.label, checked: sort == model.settings.diskSort) { withAnimation(Motion.layout) { model.sort(by: sort) } }
+            }
+        }
     }
 }

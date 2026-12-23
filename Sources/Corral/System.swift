@@ -9,7 +9,7 @@ enum LoginItem {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            NSLog("Corral: couldn't change the login item: \(error.localizedDescription)")
+            NSLog("Corral: couldn’t change the login item: \(error.localizedDescription)")
         }
     }
 }
@@ -40,7 +40,7 @@ enum CommandLineTool {
 
     @discardableResult
     static func install() throws -> URL {
-        guard let bundled else { throw InstallError(errorDescription: "This build of Corral doesn't include the command-line tool.") }
+        guard let bundled else { throw InstallError(errorDescription: "This build of Corral doesn’t include the command-line tool.") }
         let fm = FileManager.default
         let directory = directories.first { fm.isWritableFile(atPath: $0.path) } ?? directories[2]
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -48,7 +48,7 @@ enum CommandLineTool {
         if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil {
             try fm.removeItem(at: link)
         } else if fm.fileExists(atPath: link.path) {
-            throw InstallError(errorDescription: "\(link.path) already exists and isn't Corral's.")
+            throw InstallError(errorDescription: "\(link.path) already exists and isn’t Corral’s.")
         }
         try fm.createSymbolicLink(at: link, withDestinationURL: bundled)
         return link
@@ -57,9 +57,17 @@ enum CommandLineTool {
 
 /// Takes Corral off this Mac: the login item, the `corral` command, its settings and data
 /// (the activity log, the list of hibernated sessions, update logs), and the app itself, which
-/// goes to the Trash so it can be put back. Hibernated sessions stay in each agent's history.
+/// goes to the Trash so it can be put back. Hibernated sessions stay in each agent's history, and
+/// so do the saved copies of worktrees: they may be all that's left of someone's work.
 enum Uninstaller {
-    /// Removes everything but the settings and the app, and returns what it couldn't remove.
+    /// Where the saved copies of worktrees are, while there are any. Removing Corral leaves them
+    /// there, so say so: before it, to warn that they stay, and after it, to say where.
+    static var savedCopies: URL? {
+        SavedCopies.shared.isEmpty ? nil : SavedCopies.shared.folder
+    }
+
+    /// Removes everything but the settings, the app and the saved copies, and returns what it
+    /// couldn't remove.
     static func removeData() -> [String] {
         let fm = FileManager.default
         var failed: [String] = []
@@ -68,10 +76,11 @@ enum Uninstaller {
         if let link = CommandLineTool.installedAt {
             do { try fm.removeItem(at: link) } catch { failed.append(Format.path(link.path)) }
         }
-        // Worktrees in the Trash keep their git entries, unlocked for git's own cleanup.
+        // Worktrees in the Trash keep their git entries, locked, with a note saying what to do.
         WorktreeTrash.release(store: .shared)
+        failed += SavedCopies.shared.deleteEverythingElse().failed.map { Format.path($0.path) }
         let home = fm.homeDirectoryForCurrentUser
-        let folders = [HibernationStore.defaultURL.deletingLastPathComponent()] + [
+        let folders = [
             "Library/Logs/Corral", "Library/Caches/io.github.khoinguyenpham04.corral", "Library/HTTPStorages/io.github.khoinguyenpham04.corral",
         ].map { home.appendingPathComponent($0) }
         for folder in folders where fm.fileExists(atPath: folder.path) {

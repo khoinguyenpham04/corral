@@ -254,6 +254,13 @@ struct FormatTests {
         #expect(Format.bytes(21_100 * 1024 * 1024) == "20.6 GB")
         #expect(Format.bytes(700 * 1024 * 1024) == "0.7 GB")
         #expect(Format.bytes(84 * 1024 * 1024) == "84 MB")
+        // Files count in thousands, as Finder has it.
+        #expect(Format.size(1_740_000_000) == "1.7 GB")
+        #expect(Format.size(97_000_000) == "0.1 GB")
+        #expect(Format.size(3_200_000) == "3 MB")
+        #expect(Format.size(1_100) == "2 KB")
+        #expect(Format.size(12) == "1 KB")
+        #expect(Format.size(0) == "0 KB")
     }
 
     @Test func durations() {

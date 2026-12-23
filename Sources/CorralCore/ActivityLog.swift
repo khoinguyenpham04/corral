@@ -31,6 +31,22 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         public var command: String
     }
 
+    /// What Corral kept a copy of before a worktree moved to the Trash.
+    public struct Saved: Codable, Sendable, Hashable {
+        /// Files with work in them: changed, new or deleted.
+        public var changes: Int
+        /// Files git ignores.
+        public var ignored: Int
+        /// The copy's folder, under Corral's Saved folder.
+        public var copy: String
+
+        public init(changes: Int, ignored: Int = 0, copy: String) {
+            self.changes = changes
+            self.ignored = ignored
+            self.copy = copy
+        }
+    }
+
     public var id: UUID
     public var date: Date
     public var action: Action
@@ -40,10 +56,12 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
     /// What it freed: memory for stops and hibernates, disk for a worktree moved to the Trash.
     public var memory: UInt64
     public var processes: [Process]
+    /// For a worktree moved to the Trash, the copy made of what was in it first.
+    public var saved: Saved?
 
     public init(
         id: UUID = UUID(), date: Date = Date(), action: Action, source: Source, title: String, checkout: String?,
-        memory: UInt64, processes: [Process] = []
+        memory: UInt64, processes: [Process] = [], saved: Saved? = nil
     ) {
         self.id = id
         self.date = date
@@ -53,6 +71,29 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
         self.checkout = checkout
         self.memory = memory
         self.processes = processes
+        self.saved = saved
+    }
+
+    enum CodingKeys: String, CodingKey { case id, date, action, source, title, checkout, memory, processes, saved }
+
+    /// Entries written before `saved` existed, or by a Corral that wrote it differently, still
+    /// read: a `saved` that doesn't decode is left out rather than costing the whole entry.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        date = try container.decode(Date.self, forKey: .date)
+        action = try container.decode(Action.self, forKey: .action)
+        source = try container.decode(Source.self, forKey: .source)
+        title = try container.decode(String.self, forKey: .title)
+        checkout = try container.decodeIfPresent(String.self, forKey: .checkout)
+        memory = try container.decode(UInt64.self, forKey: .memory)
+        processes = try container.decode([Process].self, forKey: .processes)
+        saved = try? container.decodeIfPresent(Saved.self, forKey: .saved)
+    }
+
+    /// "saved 3 changed files and 12 others", or nil when there was nothing to save.
+    public var savedSummary: String? {
+        saved.flatMap { SavePlan.summary(changes: $0.changes, ignored: $0.ignored) }.map { "saved " + $0 }
     }
 
     public init(_ action: Action, _ group: ProcessGroup, checkout: String?, source: Source, date: Date = Date()) {
@@ -67,7 +108,16 @@ public struct ActivityEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     public init(_ action: Action, _ worktree: TrashedWorktree, source: Source, date: Date = Date()) {
-        self.init(date: date, action: action, source: source, title: worktree.name, checkout: worktree.repoName, memory: worktree.freeable)
+        let saved = action == .trashed
+            ? worktree.saved.map { Saved(changes: worktree.savedChanges ?? 0, ignored: worktree.savedIgnored ?? 0, copy: $0) } : nil
+        self.init(
+            date: date, action: action, source: source, title: worktree.name, checkout: worktree.repoName, memory: worktree.freeable, saved: saved
+        )
+    }
+
+    /// A worktree made again from its copy.
+    public init(_ action: Action, _ copy: SavedCopy, source: Source, date: Date = Date()) {
+        self.init(date: date, action: action, source: source, title: copy.name, checkout: copy.repoName, memory: 0)
     }
 }
 

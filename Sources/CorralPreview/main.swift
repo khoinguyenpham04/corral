@@ -7,8 +7,9 @@ import SwiftUI
 let directory = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "build/previews")
 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 let now = Date()
-let defaults = UserDefaults(suiteName: "io.github.khoinguyenpham04.corral.preview") ?? .standard
-defaults.removePersistentDomain(forName: "io.github.khoinguyenpham04.corral.preview")
+let domain = "io.github.khoinguyenpham04.corral.preview"
+let defaults = UserDefaults(suiteName: domain) ?? .standard
+defaults.removePersistentDomain(forName: domain)
 
 @MainActor
 func render(_ name: String, scheme: ColorScheme, configure: (PanelModel) -> Void) {
@@ -19,7 +20,7 @@ func render(_ name: String, scheme: ColorScheme, configure: (PanelModel) -> Void
     configure(model)
     let backdrop = scheme == .dark ? Color(white: 0.09) : Color(white: 0.86)
     let view = PanelView(model: model)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.22), radius: 28, y: 14)
+        .panelShadow(.black.opacity(scheme == .dark ? 0.6 : 0.22), radius: 28, y: 14)
         .padding(36)
         .background(backdrop)
         .environment(\.colorScheme, scheme)
@@ -35,7 +36,15 @@ func render(_ name: String, scheme: ColorScheme, configure: (PanelModel) -> Void
     print("\(url.path)  \(image.width)×\(image.height)")
 }
 
-/// The README's hero image: the panel under the menu bar, on a Corral desktop.
+/// The review page of these worktrees, checked as far as `checked` says.
+@MainActor
+func review(_ model: PanelModel, _ items: [IdleWorktree], checked: Int? = nil) {
+    model.tab = .disk
+    model.open(CleanUpReview(rows: items.map { CleanUpReview.Row(item: $0) }, openedAt: now.addingTimeInterval(-60)))
+    for row in model.review!.rows.prefix(checked ?? items.count) { model.finish(row.id, PreviewData.check(row.item)) }
+}
+
+/// The README's hero image: the panel under the menu bar.
 @MainActor
 func renderHero() {
     let model = PanelModel(snapshot: PreviewData.hero(now: now), hibernated: [], settings: CorralSettings(defaults: defaults), now: now)
@@ -47,9 +56,8 @@ func renderHero() {
         print("failed: hero")
         return
     }
-    // JPEG: the wallpaper's gradients are ten times smaller than as PNG, and the text stays sharp at 2x.
-    let url = directory.appendingPathComponent("hero.jpg")
-    try? NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.88])?.write(to: url)
+    let url = directory.appendingPathComponent("hero.png")
+    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
     print("\(url.path)  \(image.width)×\(image.height)")
 }
 
@@ -108,6 +116,108 @@ func renderInstallerBackground() {
     }
 }
 
+/// Every state of the Disk tab, each in dark and light.
+@MainActor
+func renderDisk() {
+    func both(_ name: String, configure: (PanelModel) -> Void) {
+        for scheme in [ColorScheme.dark, .light] {
+            defaults.removePersistentDomain(forName: domain)
+            render("disk-\(name)-\(scheme == .dark ? "dark" : "light")", scheme: scheme) { model in
+                model.tab = .disk
+                model.savedCopies = PreviewData.savedCopies(now: now)
+                configure(model)
+            }
+        }
+        defaults.removePersistentDomain(forName: domain)
+    }
+    func named(_ model: PanelModel, _ names: String...) -> [IdleWorktree] {
+        names.compactMap { name in model.disk!.worktrees.first { $0.worktree.name == name } }
+    }
+
+    both("list") { _ in }
+    both("chosen") { model in
+        model.setChecked(named(model, "edit-reliability", "calendar-polish"), false)
+        model.setChecked(named(model, "sync-blog-demos", "playground-toolbar", "rss-feed"), true)
+        model.trashing = [named(model, "comments-page-header")[0].id]
+    }
+    both("none-chosen") { model in model.setChecked(model.checked, false) }
+    both("everything-open") { model in model.folded = [] }
+    both("keyboard") { model in
+        _ = model.press(.down)
+        _ = model.press(.down)
+        _ = model.press(.down)
+    }
+    both("one-repository") { model in
+        model.savedCopies = []
+        model.disk!.worktrees.removeAll { $0.worktree.repoName != "studio" }
+    }
+    both("sixty") { model in model.disk = PreviewData.disk(count: 60, repositories: 40, now: now) }
+    both("by-last-edit") { model in model.sort(by: .touched) }
+    both("search") { model in model.query = "studio" }
+    both("search-nothing") { model in model.query = "quarterly report" }
+    both("review-checking") { model in review(model, model.checked + named(model, "playground-toolbar"), checked: 2) }
+    both("review-ready") { model in
+        model.setChecked(named(model, "comments-page-header"), false)
+        review(model, model.checked)
+    }
+    both("review-files") { model in
+        review(model, named(model, "edit-reliability", "playground-toolbar", "sync-blog-demos", "media-usage-reconcile", "rss-feed"))
+        model.review!.expanded = Set(named(model, "edit-reliability", "playground-toolbar").map(\.id))
+        model.setIncluded(model.review!.rows[3], false)
+    }
+    both("review-stays") { model in
+        review(model, model.checked)
+        model.finish(named(model, "calendar-polish")[0].id, .stays(Hold.unsavedCommits(2).reason))
+        model.finish(named(model, "publish-preview")[0].id, .stays(Hold.tooBigToSave(212 << 20).reason))
+    }
+    both("review-one") { model in review(model, named(model, "rss-feed")) }
+    both("review-40") { model in
+        model.disk = PreviewData.disk(count: 60, repositories: 5, now: now)
+        review(model, Array(model.disk!.worktrees.filter(\.canTrash).prefix(40)))
+    }
+    both("moving") { model in
+        review(model, model.checked + named(model, "playground-toolbar"))
+        model.startCleaning()
+        model.finishMoving(model.review!.rows[0].id, kept: nil)
+        model.startMoving(model.review!.rows[0].id)
+    }
+    both("toast-stayed") { model in
+        let moved = Set(named(model, "edit-reliability", "admin-dropdown-transition", "publish-preview").map(\.id))
+        model.disk!.worktrees.removeAll { moved.contains($0.id) }
+        let said = DiskText.result(moved: 3, kept: [("comments-page-header", Hold.inUse("zsh").reason)], asked: 4)
+        model.toast = Toast(message: said.message, detail: said.detail, action: .putBack([]))
+    }
+    both("toast-moved") { model in
+        model.toast = Toast(message: DiskText.result(moved: 1, kept: [], asked: 1).message, action: .putBack([]))
+    }
+    both("deleted") { model in
+        model.folded = [.tier(.blocked)]
+        model.disk!.worktrees.removeAll { $0.tier(now: now) == .unfinished }
+        model.restoring = [model.savedCopies[1].id]
+        model.arm("copy:" + model.savedCopies[3].id.uuidString)
+    }
+    both("empty") { model in
+        model.disk = DiskReport(worktrees: [])
+        model.folded = []
+    }
+    both("empty-looking") { model in
+        model.disk = nil
+        model.savedCopies = []
+    }
+    both("checking") { model in
+        var report = model.disk!
+        for index in 5..<report.worktrees.count { report.worktrees[index].usage = nil }
+        report.progress = DiskReport.Progress(done: 5, total: report.worktrees.count)
+        model.disk = report
+    }
+    both("read-only") { model in model.settings.readOnly = true }
+}
+
+let arguments = CommandLine.arguments
+if arguments.contains("--check") { MainActor.assumeIsolated { exit(runChecks()) } }
+if arguments.contains("--live") { MainActor.assumeIsolated { exit(runLive(directory: arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })) } }
+if arguments.contains("--bench") { MainActor.assumeIsolated { runBench() } ; exit(0) }
+
 MainActor.assumeIsolated {
     renderHero()
     renderInstallerBackground()
@@ -117,22 +227,26 @@ MainActor.assumeIsolated {
     render("panel-open", scheme: .dark) { model in
         model.expanded = [meadow(model)]
     }
-    render("panel-welcome", scheme: .dark) { model in
-        model.showsWelcome = true
-        model.opensAtLogin = true
+    render("panel-update", scheme: .dark) { model in
         model.update = UpdateCheck.Release(version: "0.5.0")
     }
-    render("panel-ledger", scheme: .dark) { model in
+    render("panel-login", scheme: .dark) { model in model.offersLogin = true }
+    render("panel-hidden-icon", scheme: .light) { model in model.hidesIcon = true }
+    render("panel-looking", scheme: .dark) { model in model.snapshot = .empty }
+    render("panel-empty", scheme: .dark) { model in model.snapshot.checkouts = [] }
+    render("panel-others", scheme: .dark) { model in
         model.expanded = ["shared", "hibernated"]
         model.hibernated = PreviewData.hibernated(now: now)
-        model.toast = Toast(
-            message: "Hibernated 3 agents · freed 1.7 GB", detail: "Onboarding email copy and 2 more",
-            action: .wake([]), actionTitle: "Undo"
-        )
+        model.toast = Toast(message: "Hibernated 3 agents and freed 1.7 GB", action: .wake([]))
     }
-    render("panel-leaked-armed", scheme: .dark) { model in
+    render("panel-stop-asks", scheme: .dark) { model in
         let leaked = model.leakedServers
         model.arm("leaked:" + leaked.map(\.id).sorted().joined(separator: ","))
+    }
+    render("panel-stop-everything", scheme: .light) { model in
+        let checkout = model.snapshot.checkouts.first { $0.name == "visual-edits" }!
+        model.expanded = [checkout.id]
+        model.arm("all:wt:\(checkout.id):" + checkout.groups.map(\.id).sorted().joined(separator: ","))
     }
     render("panel-activity", scheme: .dark) { model in
         model.activity = PreviewData.activity(now: now)
@@ -140,41 +254,32 @@ MainActor.assumeIsolated {
     }
     render("panel-light", scheme: .light) { model in
         model.expanded = [model.snapshot.checkouts.first { $0.name == "visual-edits" }!.id, meadow(model)]
-        model.showsSmaller = true
+        model.uncapped = ["worktrees"]
         model.hibernated = PreviewData.hibernated(now: now)
-        model.toast = Toast(message: "Stopped astro dev :4323 · freed 2.3 GB")
     }
-    render("panel-disk", scheme: .dark) { model in
-        model.tab = .disk
-    }
-    render("panel-disk-armed", scheme: .dark) { model in
-        model.tab = .disk
-        model.trashing = [model.disk!.worktrees[2].id]
-        model.arm("trash-all:" + model.trashable.map(\.id).sorted().joined(separator: ","))
-    }
-    render("panel-disk-toast", scheme: .dark) { model in
-        model.tab = .disk
-        model.disk!.worktrees.removeAll { $0.canTrash }
-        model.toast = Toast(
-            message: "Moved 7 worktrees to the Trash", detail: "Empty the Trash to free 6.2 GB · branches stay",
-            action: .putBack([]), actionTitle: "Undo"
-        )
+    renderDisk()
+    // The Disk tab with this Mac's worktrees: `corral disk --json > report.json`, then
+    // CORRAL_DISK_REPORT=report.json scripts/build.sh --previews.
+    if let path = ProcessInfo.processInfo.environment["CORRAL_DISK_REPORT"] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = FileManager.default.contents(atPath: path), let report = try? decoder.decode(DiskReport.self, from: data) {
+            for scheme in [ColorScheme.dark, .light] {
+                render(scheme == .dark ? "panel-disk-live" : "panel-disk-live-light", scheme: scheme) { model in
+                    model.tab = .disk
+                    model.disk = report
+                    model.volume = VolumeSpace.home()
+                    if scheme == .light { model.folded = [] }
+                }
+            }
+        } else {
+            print("failed: couldn't read a disk report from \(path)")
+        }
     }
     render("panel-disk-nudge", scheme: .dark) { model in
         model.volume = VolumeSpace(available: 18 << 30, total: 494 << 30, device: 1)
     }
-    render("panel-disk-light", scheme: .light) { model in
-        model.tab = .disk
-        model.showsAllWorktrees = true
-    }
-    render("panel-disk-measuring", scheme: .dark) { model in
-        model.tab = .disk
-        var report = model.disk!
-        for index in 5..<report.worktrees.count { report.worktrees[index].usage = nil }
-        report.progress = DiskReport.Progress(done: 5, total: 11)
-        model.disk = report
-    }
-    // More than fits on a line: the least important pieces drop out whole.
+    // Several ports and busy agents in one worktree, and one that needs you.
     render("panel-crowded", scheme: .dark) { model in
         var snapshot = model.snapshot
         let index = snapshot.checkouts.firstIndex { $0.name == "meadow" }!
@@ -195,12 +300,15 @@ MainActor.assumeIsolated {
         for group in snapshot.checkouts[index].groups.indices where snapshot.checkouts[index].groups[group].agent != nil {
             snapshot.checkouts[index].groups[group].agent?.state = .working
         }
+        let other = snapshot.checkouts.firstIndex { $0.name == "publish-dialog" }!
+        for group in snapshot.checkouts[other].groups.indices { snapshot.checkouts[other].groups[group].agent?.state = .waiting }
         model.snapshot = snapshot
-        model.expanded = [snapshot.checkouts[index].id]
+        model.expanded = [snapshot.checkouts[index].id, snapshot.checkouts[other].id]
     }
     render("panel-pressure", scheme: .dark) { model in
         model.snapshot.system.pressure = .warning
     }
+    // Read-only sticks in the defaults, so these come last.
     render("panel-read-only", scheme: .dark) { model in
         model.settings.readOnly = true
         model.expanded = [meadow(model)]

@@ -1,11 +1,12 @@
 import Foundation
 
-/// Human-readable sizes and durations, matching how Activity Monitor rounds (1 GB = 1024³ bytes).
+/// Human-readable sizes and durations. Memory counts as Activity Monitor does (1 GB = 1024³
+/// bytes), and files as Finder does (1 GB = 1000³ bytes).
 public enum Format {
     static let gib = 1024.0 * 1024 * 1024
     static let mib = 1024.0 * 1024
 
-    /// "21.1 GB", "0.7 GB", "84 MB".
+    /// Memory: "21.1 GB", "0.7 GB", "84 MB".
     public static func bytes(_ bytes: UInt64) -> String {
         let value = Double(bytes)
         if value >= 0.095 * gib { return String(format: "%.1f GB", value / gib) }
@@ -24,11 +25,11 @@ public enum Format {
         return value >= 1000 ? String(format: "%.1f TB", value / 1000) : "\(Int(value)) GB"
     }
 
-    /// The number and unit separately, for layouts that set them in different type.
-    public static func bytesParts(_ bytes: UInt64) -> (value: String, unit: String) {
-        let text = Self.bytes(bytes)
-        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
-        return (parts.first ?? text, parts.count > 1 ? parts[1] : "")
+    /// Files: "1.7 GB", "97 MB", "3 KB".
+    public static func size(_ bytes: UInt64) -> String {
+        let value = Double(bytes)
+        if value >= 0.095e9 { return String(format: "%.1f GB", value / 1e9) }
+        return value >= 0.95e6 ? "\(Int((value / 1e6).rounded())) MB" : "\(Int((value / 1e3).rounded(.up))) KB"
     }
 
     /// "now", "4 min", "7 h", "3 d".

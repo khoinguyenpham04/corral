@@ -11,15 +11,12 @@ public enum StopPolicy: Equatable, Sendable {
     case managed(Managed)
 
     public struct Managed: Equatable, Sendable {
-        /// A few words for beside the title, when there's no command to show instead.
-        public var caption: String
         /// Why Corral leaves it alone, as a sentence.
         public var reason: String
         /// The proper way to stop it, when a command does that.
         public var command: String?
 
-        public init(caption: String, reason: String, command: String? = nil) {
-            self.caption = caption
+        public init(reason: String, command: String? = nil) {
             self.reason = reason
             self.command = command
         }
@@ -30,18 +27,12 @@ public enum StopPolicy: Equatable, Sendable {
             if agent.canHibernate, agent.resume != nil { return .hibernate }
             guard agent.host.kind == .app || agent.host.kind == .editor else { return .stop }
             let host = agent.host.name
-            return .managed(Managed(
-                caption: host,
-                reason: "\(host) runs this session and keeps it. Quit \(host) to free its memory."
-            ))
+            return .managed(Managed(reason: "\(host) runs this session and keeps it. Quit \(host) to free its memory."))
         }
         guard group.bucket == .shared else { return .stop }
         if let runtime = ContainerRuntime(title: group.title) { return .managed(runtime.managed) }
         if group.title.hasPrefix("Linux VM") || group.title == "QEMU" {
-            return .managed(Managed(
-                caption: "stop it from its app",
-                reason: "Stopping a VM from outside can corrupt what runs in it. Stop it from the app that started it."
-            ))
+            return .managed(Managed(reason: "Stopping a VM from outside can corrupt what runs in it. Stop it from the app that started it."))
         }
         return .stop
     }
@@ -76,15 +67,8 @@ public enum ContainerRuntime: String, CaseIterable, Sendable {
 
     var managed: StopPolicy.Managed {
         if let command = stopCommand {
-            return .init(
-                caption: "run \(command)",
-                reason: "Containers run in this VM, and stopping it from outside can corrupt them. `\(command)` stops it cleanly.",
-                command: command
-            )
+            return .init(reason: "Containers run in this VM, and stopping it from outside can corrupt them. “\(command)” stops it cleanly.", command: command)
         }
-        return .init(
-            caption: "quit \(rawValue) to free it",
-            reason: "Containers run in this VM, and stopping it from outside can corrupt them. Quit \(rawValue) to stop it cleanly."
-        )
+        return .init(reason: "Containers run in this VM, and stopping it from outside can corrupt them. Quit \(rawValue) to stop it cleanly.")
     }
 }

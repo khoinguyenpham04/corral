@@ -58,7 +58,7 @@ final class StatusItemController: NSObject {
         var title = ""
         switch style {
         case .icon: break
-        case .memory: title = Format.bytes(snapshot.trackedMemory)
+        case .memory: title = snapshot.checkouts.isEmpty ? "" : Format.bytes(snapshot.checkoutMemory)
         case .idle: title = idleAgents > 0 ? "\(idleAgents)" : ""
         }
         let key = "\(pressure.rawValue)|\(title)"
@@ -69,10 +69,10 @@ final class StatusItemController: NSObject {
             string: title.isEmpty ? "" : " " + title,
             attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .baselineOffset: 0.5]
         )
-        var tip = "Corral · \(Format.bytes(snapshot.trackedMemory)) in worktrees"
-        if idleAgents > 0 { tip += " · \(idleAgents) idle agent\(idleAgents == 1 ? "" : "s")" }
-        if pressure != .normal { tip += " · \(pressure.label) memory pressure" }
-        button.toolTip = tip
+        button.toolTip = [
+            snapshot.checkouts.isEmpty ? "Nothing is running in a worktree" : "\(Format.bytes(snapshot.checkoutMemory)) in worktrees",
+            idleAgents > 0 ? DiskText.count(idleAgents, "idle agent", "idle agents") : nil, pressure.label,
+        ].compactMap { $0 }.joined(separator: "\n")
     }
 
     /// Drawn in code so it stays crisp at every scale. A template image when all is well.

@@ -23,15 +23,30 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
     public var operation: String?
     /// The tool that made it ("Claude", "Codex", ...), when its folder says.
     public var manager: String?
+    /// What the agent session that worked in it was called, when its harness keeps titles on disk.
+    public var title: String?
+    /// Its path as the file system has it, when git wrote it down some other way: through a
+    /// symlink, or in other capitals. Running processes say they're in that one.
+    public var realPath: String?
 
     public var id: String { path }
+
+    /// What to call it everywhere: its session's title, or its folder's name.
+    public var label: String { title ?? name }
+
+    /// Every path something in it may say it's at.
+    var places: [String] { [path] + (realPath.map { [$0] } ?? []) }
+
+    /// Whether one of these checkouts is this worktree.
+    public func isAmong(_ checkouts: Set<String>) -> Bool { places.contains(where: checkouts.contains) }
 
     /// Its entry and the repository's git directory, where its submodules' git directories live.
     var gitDirs: [String] { [adminDir, Paths.parent(Paths.parent(adminDir))] }
 
     public init(
         path: String, adminDir: String, repoPath: String, repoName: String, name: String, branch: String?,
-        detached: Bool, locked: Bool = false, hasSubmodules: Bool = false, operation: String? = nil, manager: String? = nil
+        detached: Bool, locked: Bool = false, hasSubmodules: Bool = false, operation: String? = nil, manager: String? = nil,
+        title: String? = nil
     ) {
         self.path = path
         self.adminDir = adminDir
@@ -44,6 +59,7 @@ public struct LinkedWorktree: Codable, Sendable, Hashable, Identifiable {
         self.hasSubmodules = hasSubmodules
         self.operation = operation
         self.manager = manager
+        self.title = title
     }
 }
 
@@ -57,7 +73,8 @@ public enum WorktreeCatalog {
     /// The repository's git directory, from its main checkout (or the bare repository itself).
     public static func commonDir(forRepo repoPath: String, dotGit: String = ".git") -> String? {
         if isDirectory(repoPath + "/" + dotGit) { return repoPath + "/" + dotGit }
-        if isDirectory(repoPath + "/worktrees"), access(repoPath + "/HEAD", F_OK) == 0 { return repoPath }
+        // Bare. Git deletes its `worktrees` folder with the last worktree.
+        if isDirectory(repoPath + "/objects"), isDirectory(repoPath + "/refs"), access(repoPath + "/HEAD", F_OK) == 0 { return repoPath }
         return nil
     }
 
@@ -91,26 +108,33 @@ public enum WorktreeCatalog {
             guard let ids = try? FileManager.default.contentsOfDirectory(atPath: list) else { continue }
             let repoPath = Paths.name(common) == dotGit ? Paths.parent(common) : common
             for id in ids.sorted() {
-                let admin = list + "/" + id
-                guard let pointer = read(admin + "/gitdir"), !pointer.isEmpty else { continue }
-                let gitFile = Paths.normalize(pointer.hasPrefix("/") ? pointer : admin + "/" + pointer)
-                let root = Paths.parent(gitFile)
-                // A folder that's gone, or that moved and now belongs to another entry, isn't this one.
-                guard !seen.contains(root), adminDir(ofGitFile: gitFile).map({ same($0, admin) }) == true else { continue }
-                seen.insert(root)
-                let head = read(admin + "/HEAD") ?? ""
-                // A reftable repository's HEAD file is a stub; its branch shows once git is asked.
-                let named = head.hasPrefix("ref: refs/heads/") ? String(head.dropFirst("ref: refs/heads/".count)) : nil
-                let branch = named == ".invalid" ? nil : named
-                let info = WorktreeInfo(root: root, gitDir: admin, repoRoot: repoPath, kind: .worktree, branch: branch)
-                found.append(LinkedWorktree(
-                    path: root, adminDir: admin, repoPath: repoPath, repoName: info.repoName, name: info.displayName, branch: branch,
-                    detached: !head.hasPrefix("ref:"), locked: access(admin + "/locked", F_OK) == 0,
-                    hasSubmodules: isDirectory(admin + "/modules"), operation: operation(inAdmin: admin), manager: info.manager
-                ))
+                guard let worktree = worktree(admin: list + "/" + id, repoPath: repoPath), seen.insert(worktree.path).inserted else { continue }
+                found.append(worktree)
             }
         }
         return found
+    }
+
+    /// The worktree a repository's entry is for, as git's files say it is now. Nil when its
+    /// folder is gone, or moved and now belongs to another entry.
+    static func worktree(admin: String, repoPath: String) -> LinkedWorktree? {
+        guard let pointer = read(admin + "/gitdir"), !pointer.isEmpty else { return nil }
+        let gitFile = Paths.normalize(pointer.hasPrefix("/") ? pointer : admin + "/" + pointer)
+        let root = Paths.parent(gitFile)
+        guard adminDir(ofGitFile: gitFile).map({ same($0, admin) }) == true else { return nil }
+        let head = read(admin + "/HEAD") ?? ""
+        // A reftable repository's HEAD file is a stub; its branch shows once git is asked.
+        let named = head.hasPrefix("ref: refs/heads/") ? String(head.dropFirst("ref: refs/heads/".count)) : nil
+        let branch = named == ".invalid" ? nil : named
+        let info = WorktreeInfo(root: root, gitDir: admin, repoRoot: repoPath, kind: .worktree, branch: branch)
+        let real = resolved(root)
+        var worktree = LinkedWorktree(
+            path: root, adminDir: admin, repoPath: repoPath, repoName: info.repoName, name: info.displayName, branch: branch,
+            detached: !head.hasPrefix("ref:"), locked: access(admin + "/locked", F_OK) == 0,
+            hasSubmodules: isDirectory(admin + "/modules"), operation: operation(inAdmin: admin), manager: info.manager
+        )
+        if real != root { worktree.realPath = real }
+        return worktree
     }
 
     /// The repository's git directory, from a linked worktree's `.git` file. A submodule's
@@ -129,7 +153,12 @@ public enum WorktreeCatalog {
             ("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
             ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect"),
         ]
-        return markers.first { access(admin + "/" + $0.0, F_OK) == 0 }?.1
+        if let marker = markers.first(where: { access(admin + "/" + $0.0, F_OK) == 0 }) { return marker.1 }
+        // Between two steps of a cherry-pick or revert of several commits there's no marker for
+        // the current one, only the list of what's left. Git removes it after the last.
+        guard isDirectory(admin + "/sequencer") else { return nil }
+        let next = read(admin + "/sequencer/todo")?.split(separator: "\n").first { !$0.hasPrefix("#") }?.split(separator: " ").first
+        return next == "revert" ? "revert" : "cherry-pick"
     }
 
     /// Where a worktree's `.git` file points: its entry in the repository.
@@ -150,6 +179,14 @@ public enum WorktreeCatalog {
         return strcmp(left, right) == 0
     }
 
+    /// The path with symlinks resolved, as FSEvents and `git worktree list` give it; itself when
+    /// there's nothing there.
+    static func resolved(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
     static func read(_ path: String) -> String? {
         (try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -162,116 +199,6 @@ public enum WorktreeCatalog {
     static func isFile(_ path: String) -> Bool {
         var status = stat()
         return stat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFREG
-    }
-}
-
-/// What git says about a worktree's work.
-public struct GitState: Codable, Sendable, Hashable {
-    /// Files changed, staged, or new and not ignored, counting edits git status hides
-    /// (assume-unchanged and skip-worktree files). Nil when git didn't answer.
-    public var changes: Int?
-    /// Commits on no branch, tag or remote that only this worktree knows: its detached HEAD's,
-    /// and ones a detached HEAD left behind when it moved on. A branch keeps its commits when
-    /// its worktree goes.
-    public var unsavedCommits: Int?
-    public var checkedAt: Date
-
-    public init(changes: Int?, unsavedCommits: Int?, checkedAt: Date) {
-        self.changes = changes
-        self.unsavedCommits = unsavedCommits
-        self.checkedAt = checkedAt
-    }
-
-    public var answered: Bool { changes != nil && unsavedCommits != nil }
-}
-
-enum WorktreeGit {
-    static func state(of worktree: LinkedWorktree, now: Date = Date()) -> GitState {
-        guard let git = Subprocess.git else { return GitState(changes: nil, unsavedCommits: nil, checkedAt: now) }
-        // With core.fsmonitor on, anything that reads the index starts a file-watching daemon
-        // in the worktree, and Corral looks at a hundred of them.
-        let run: (String, [String]) -> String? = { directory, arguments in
-            Subprocess.run(git, ["-C", directory, "-c", "core.fsmonitor=false"] + arguments, timeout: 30)
-        }
-        let path = worktree.path
-        let status = run(path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
-        let files = run(path, ["ls-files", "-v", "-z"])
-        var changes: Int?
-        if let status, let files { changes = Self.changes(inPorcelain: status) + hiddenEdits(inLsFiles: files, root: path) }
-        return GitState(changes: changes, unsavedCommits: unsavedCommits(at: ["-C", path], repoPath: worktree.repoPath, git: git), checkedAt: now)
-    }
-
-    /// Commits only a worktree's entry keeps: its HEAD, everything HEAD's log still has (a
-    /// detached HEAD that was reset, amended or moved on), and refs of its own (refs/worktree,
-    /// a bisect, a rebase's rewritten commits). A rebase's own steps don't count: they're the
-    /// copies it makes on the way, and the result is on the branch. Counted against everything
-    /// that outlasts the entry, branches, tags, remotes and their logs, as the main checkout
-    /// sees them without this worktree's. `location` is `-C <worktree>` or `--git-dir=<entry>`.
-    /// Asked whether HEAD is detached or not, since it may have moved since Corral looked. Nil
-    /// when git didn't answer.
-    static func unsavedCommits(at location: [String], repoPath: String, git: String) -> Int? {
-        func run(_ place: [String], _ arguments: [String], input: String? = nil) -> String? {
-            Subprocess.run(git, place + ["-c", "core.fsmonitor=false"] + arguments, input: input, timeout: 30)
-        }
-        guard let head = run(location, ["rev-parse", "--verify", "HEAD"]),
-              let log = run(location, ["reflog", "show", "--format=%H %gs", "HEAD"]),
-              let refs = run(location, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"])
-        else { return nil }
-        let commits = Set(([head, refs].joined(separator: "\n").split(separator: "\n").map(String.init) + logged(inReflog: log)).filter(isCommitID))
-        let count = run(
-            ["-C", repoPath],
-            ["rev-list", "--count", "--ignore-missing", "--stdin", "--not", "--branches", "--remotes", "--tags", "--single-worktree", "--reflog"],
-            input: commits.sorted().joined(separator: "\n") + "\n"
-        )
-        return count.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-    }
-
-    /// The commits HEAD's log (newest first, as `%H %gs`) holds on to: every entry's commit,
-    /// and every commit a checkout moved away from, except a rebase's own steps before its
-    /// last. Those are copies on the way to its result, superseded by it (the steps a squash
-    /// folds away); the last entry of each rebase, its result, does count, so a rebase of a
-    /// detached HEAD that was then left behind is caught.
-    static func logged(inReflog output: String) -> [String] {
-        var commits: [String] = []
-        var inRebase = false
-        for line in output.split(separator: "\n") {
-            guard let space = line.firstIndex(of: " ") else { continue }
-            let commit = String(line[..<space])
-            let subject = line[line.index(after: space)...]
-            if subject.hasPrefix("rebase") {
-                // Newest first: the first step of a rebase seen is its last.
-                if !inRebase { commits.append(commit) }
-                // Its "(start)" step, seen last, closes it; anything older is another run.
-                inRebase = !subject.prefix { $0 != ":" }.contains("(start)")
-            } else {
-                inRebase = false
-                commits.append(commit)
-            }
-            if subject.hasPrefix("checkout: moving from "), let from = subject.dropFirst("checkout: moving from ".count).split(separator: " ").first {
-                commits.append(String(from))
-            }
-        }
-        return commits
-    }
-
-    private static func isCommitID(_ text: String) -> Bool {
-        [40, 64].contains(text.count) && text.allSatisfy(\.isHexDigit)
-    }
-
-    /// One line per changed path in `git status --porcelain`.
-    static func changes(inPorcelain output: String) -> Int {
-        output.split(separator: "\n").count
-    }
-
-    /// Files git status keeps quiet about, from `git ls-files -v -z`: assume-unchanged ones
-    /// (a lowercase tag) and skip-worktree ones ("S") that are on disk, where they can hold
-    /// local edits. Outside a sparse checkout's cone they aren't.
-    static func hiddenEdits(inLsFiles output: String, root: String) -> Int {
-        output.split(separator: "\0").filter { entry in
-            guard entry.count > 2, let tag = entry.first else { return false }
-            if tag.isLowercase { return true }
-            return tag == "S" && access(root + "/" + entry.dropFirst(2), F_OK) == 0
-        }.count
     }
 }
 
@@ -293,58 +220,94 @@ public enum Hold: Codable, Sendable, Hashable {
     case unreadable
     /// It's on a disk that doesn't keep file IDs, so Corral couldn't find it again in the Trash.
     case untrackable
+    /// Its changed and new files take more than Corral will copy to save them.
+    case tooBigToSave(UInt64)
 
-    /// A word or two for the panel's one-line rows: "4 changes", "Rebasing".
-    public var label: String {
-        switch self {
-        case let .changes(count): count == 1 ? "1 change" : "\(count) changes"
-        case let .unsavedCommits(count): count == 1 ? "1 commit off-branch" : "\(count) commits off-branch"
-        case .inUse: "In use"
-        case .hibernated: "Hibernated"
-        case .locked: "Locked"
-        case .submodules: "Submodules"
-        case let .busy(operation):
-            ["rebase": "Rebasing", "merge": "Merging", "cherry-pick": "Cherry-picking", "revert": "Reverting", "bisect": "Bisecting"][operation] ?? "Busy"
-        case .nested: "Nested repo"
-        case .unchecked: "Unchecked"
-        case .unreadable: "Can't read all"
-        case .untrackable: "Other disk"
-        }
+    /// Uncommitted changes don't keep a worktree: a copy of them is saved right before it moves.
+    /// Everything else does.
+    public var isSaveable: Bool {
+        if case .changes = self { return true }
+        return false
     }
 
-    /// "4 uncommitted changes", for `corral disk` and tooltips.
+    /// A few words for its row: "7 commits on no branch", "Rebase in progress".
     public var caption: String {
         switch self {
-        case let .changes(count): count == 1 ? "1 uncommitted change" : "\(count) uncommitted changes"
+        case let .changes(count): count == 1 ? "1 uncommitted file" : "\(count) uncommitted files"
         case let .unsavedCommits(count): count == 1 ? "1 commit on no branch" : "\(count) commits on no branch"
         case let .inUse(name): "In use by \(name)"
-        case .hibernated: "Has a hibernated session"
+        case .hibernated: "Has a hibernated agent"
         case .locked: "Locked in git"
         case .submodules: "Has submodules"
         case let .busy(operation): operation.prefix(1).uppercased() + operation.dropFirst() + " in progress"
-        case .nested: "Holds another checkout"
-        case .unchecked: "Git didn't answer"
-        case .unreadable: "Some folders can't be read"
-        case .untrackable: "On a disk Corral can't track"
+        case .nested: "Has another repository inside"
+        case .unchecked: "Git didn’t answer"
+        case .unreadable: "Some folders can’t be read"
+        case .untrackable: "On an unsupported disk"
+        case let .tooBigToSave(bytes): "\(Format.size(bytes)) of uncommitted files"
         }
     }
 
-    /// Why that keeps it where it is, for tooltips and toasts.
+    /// Why that keeps it where it is and what to do about it, in a sentence or two.
     public var reason: String {
         switch self {
-        case .changes: "It has changes that aren't committed."
-        case .unsavedCommits: "Its commits aren't on any branch, so they'd be lost. Make a branch for them first."
-        case let .inUse(name): "\(name) is working in it."
-        case .hibernated: "A hibernated session belongs to it. Wake it, or remove it from Hibernated, first."
-        case .locked: "It's locked with git worktree lock."
-        case .submodules: "Its submodules' history lives in git's entry for it, which would go with it. git worktree remove refuses these too."
-        case let .busy(operation): "It's in the middle of a \(operation). Finish or abort it first."
-        case let .nested(path): "It holds another checkout, \(Format.path(path)), which would go with it."
-        case .unchecked: "Git didn't answer, so Corral can't tell whether it holds unsaved work."
-        case .unreadable: "Corral can't read every folder inside it, so it can't tell what else would go with it."
-        case .untrackable: "Its disk doesn't keep file IDs, so Corral couldn't find it in the Trash to put it back."
+        case .changes: "It has uncommitted files."
+        case .unsavedCommits: "Its commits aren’t on any branch. Make a branch for them first."
+        case let .inUse(name): "\(name) is running in it."
+        case .hibernated: "A hibernated agent belongs to it. Wake the agent or remove it from the list first."
+        case .locked: "It’s locked. Run git worktree unlock first."
+        case .submodules: "Its submodules have history or files that git keeps nowhere else."
+        case let .busy(operation): "It’s in the middle of a \(operation). Finish or abort that first."
+        case let .nested(path): "Another repository is inside it, at \(Format.path(path))."
+        case .unchecked: "Git didn’t answer, so Corral can’t tell what’s in it."
+        case .unreadable: "Corral can’t read every folder in it."
+        case .untrackable: "Its disk doesn’t keep file IDs, so Corral couldn’t restore it from the Trash."
+        case let .tooBigToSave(bytes):
+            "It has \(Format.size(bytes)) of uncommitted files, too much to copy. Commit, ignore or delete them first."
         }
     }
+}
+
+/// Where a worktree's commit stands against its repository's default branch.
+public enum Landing: Codable, Sendable, Hashable {
+    /// The commits made in it are all in the default branch (`into`, like "main" or
+    /// "origin/main"): merged, rebased or squashed in.
+    case landed(into: String)
+    /// Nothing was ever committed in it: it's still on a commit `base` has. Any work in it is
+    /// uncommitted.
+    case empty(base: String)
+    /// It has `commits` commits that `base` doesn't, and their changes aren't in it either.
+    case open(commits: Int, base: String)
+    /// The repository has no default branch Corral can find to compare it with.
+    case noBase
+
+    /// "main", for the remote's copy of it too: it's still main to whoever reads this.
+    public static func short(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
+
+    /// Everything committed in it is in the default branch.
+    public var isDone: Bool {
+        switch self {
+        case .landed, .empty: true
+        case .open, .noBase: false
+        }
+    }
+}
+
+/// Which part of the Disk tab an idle worktree is in.
+public enum Tier: Int, Codable, Sendable, Comparable, CaseIterable {
+    /// All its commits are in the default branch, nothing in it is uncommitted but files tools
+    /// leave behind, nobody has touched it for a day, and nothing in it has changed since Corral
+    /// looked.
+    case finished
+    /// Corral can move it and save what's in it, but someone may not be done with it.
+    case unfinished
+    /// Something keeps it where it is.
+    case blocked
+
+    /// How long a worktree goes unedited before it counts as done.
+    public static let quiet: TimeInterval = 86_400
+
+    public static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
 }
 
 /// A linked worktree with nothing running in it, what moving it to the Trash would free, and
@@ -354,20 +317,64 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
     /// Nil until it's been measured.
     public var usage: DiskUsage?
     public var git: GitState?
-    /// Why it stays where it is. Empty when moving it to the Trash loses nothing.
+    /// Where its commit stands against the default branch. Nil until git has answered.
+    public var landing: Landing?
+    /// Why it stays where it is. Empty when moving it to the Trash loses nothing; only
+    /// saveable holds (uncommitted changes) when it loses nothing once they're saved.
     public var holds: [Hold]
+    /// Its files or its commit changed, or something ran in it, since Corral last looked inside:
+    /// what it says about its work may be out of date until it's looked at again.
+    public var isStale: Bool
 
     public var id: String { worktree.path }
 
-    public init(worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, holds: [Hold] = []) {
+    public init(worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, landing: Landing? = nil, holds: [Hold] = [], isStale: Bool = false) {
         self.worktree = worktree
         self.usage = usage
         self.git = git
+        self.landing = landing
         self.holds = holds
+        self.isStale = isStale
     }
 
-    /// Measured, checked with git, and nothing holds it.
-    public var canTrash: Bool { holds.isEmpty && usage != nil && git?.answered == true }
+    /// Measured, checked with git, and nothing holds it that saving its changes doesn't settle.
+    public var canTrash: Bool { holds.allSatisfy(\.isSaveable) && usage != nil && git?.answered == true }
+
+    /// Uncommitted changes that cleaning it up saves a copy of first; 0 when there are none.
+    public var saves: Int { git?.changes ?? 0 }
+
+    /// When someone last worked in it, as far as its files say.
+    public var lastTouched: Date? { [usage?.lastEdited, git?.lastChanged].compactMap { $0 }.max() }
+
+    /// Files in it that aren't committed, not counting ones tools leave behind. 0 when git hasn't
+    /// said.
+    public var uncommitted: Int { git?.work == 0 ? 0 : saves }
+
+    /// What isn't in the main branch yet, or else what keeps it where it is: "3 commits not in
+    /// main", "Rebase in progress". Nil when it's finished, and while Corral is still looking.
+    public func reason(now: Date = Date()) -> String? {
+        if let hold = holds.first(where: { !$0.isSaveable }) { return hold.caption }
+        guard canTrash else { return nil }
+        if isStale { return "Changed recently" }
+        let files = uncommitted == 1 ? "1 uncommitted file" : "\(uncommitted) uncommitted files"
+        switch landing {
+        case let .open(commits, base):
+            let commits = commits == 1 ? "1 commit" : "\(commits) commits"
+            let both = uncommitted == 0 ? commits : commits + " and " + (uncommitted == 1 ? "1 file" : "\(uncommitted) files")
+            return "\(both) not in \(Landing.short(base))"
+        case _ where uncommitted > 0: return files
+        case .noBase: return "No main branch"
+        case nil: return "Not compared with main yet"
+        case .landed, .empty: return tier(now: now) == .finished ? nil : lastTouched.map { "Edited " + Format.ago(now.timeIntervalSince($0)) }
+        }
+    }
+
+    public func tier(now: Date = Date()) -> Tier {
+        guard canTrash else { return .blocked }
+        guard !isStale, landing?.isDone == true, git?.work == 0 else { return .unfinished }
+        if let touched = lastTouched, now.timeIntervalSince(touched) < Tier.quiet { return .unfinished }
+        return .finished
+    }
 }
 
 /// The idle worktrees the panel lists, biggest first.
@@ -391,13 +398,13 @@ public struct DiskReport: Codable, Sendable, Hashable {
         self.progress = progress
     }
 
-    /// What they'd all free, held or not: what idle worktrees take.
-    public var freeable: UInt64 { Self.freeable(worktrees) }
+    /// The ones Corral can move to the Trash, saving their changes first.
+    public var movable: [IdleWorktree] { worktrees.filter(\.canTrash) }
+
+    /// What moving them all would free.
+    public var freeable: UInt64 { Self.freeable(movable) }
 
     public static func freeable(_ items: [IdleWorktree]) -> UInt64 { items.reduce(0) { $0 + ($1.usage?.freeable ?? 0) } }
-
-    /// The ones Corral will move to the Trash, which "Move to Trash…" takes.
-    public var safe: [IdleWorktree] { worktrees.filter(\.canTrash) }
 }
 
 public enum IdleWorktrees {
@@ -419,25 +426,67 @@ public enum IdleWorktrees {
     /// The worktrees nothing in the snapshot runs in, with what holds each one.
     public static func report(
         _ worktrees: [LinkedWorktree], measured: [String: WorktreeStore.Measured], running: Set<String>,
-        processes: [ProcessRecord], hibernated: [HibernationRecord], progress: DiskReport.Progress? = nil
+        processes: [ProcessRecord], hibernated: [HibernationRecord], landings: [String: Landing] = [:],
+        stale: Set<String> = [], progress: DiskReport.Progress? = nil
     ) -> DiskReport {
-        let processes = foreign(processes)
-        let items = worktrees.filter { !running.contains($0.path) }.map { worktree in
-            let entry = measured[worktree.path]
-            return IdleWorktree(
-                worktree: worktree, usage: entry?.usage, git: entry?.git,
-                holds: holds(worktree, usage: entry?.usage, git: entry?.git, processes: processes, hibernated: hibernated)
-            )
-        }
-        let sorted = items.sorted { a, b in
-            switch (a.usage, b.usage) {
-            case let (left?, right?): left.freeable != right.freeable ? left.freeable > right.freeable : a.worktree.name < b.worktree.name
-            case (.some, nil): true
-            case (nil, .some): false
-            case (nil, nil): a.worktree.name < b.worktree.name
+        let occupied = Occupied(foreign(processes), hibernated)
+        // Biggest first, then the ones not measured yet, each by name.
+        let sorted = worktrees.filter { !$0.isAmong(running) }
+            .map { (worktree: $0, size: measured[$0.path]?.usage.freeable) }
+            .sorted { a, b in
+                if a.size == b.size { return a.worktree.name < b.worktree.name }
+                guard let left = a.size, let right = b.size else { return a.size != nil }
+                return left > right
+            }
+            .map { worktree, _ in
+                let entry = measured[worktree.path]
+                return IdleWorktree(
+                    worktree: worktree, usage: entry?.usage, git: entry?.git, landing: landings[worktree.path],
+                    holds: holds(worktree, usage: entry?.usage, git: entry?.git, occupied: occupied),
+                    isStale: stale.contains(worktree.path)
+                )
+            }
+        return DiskReport(worktrees: sorted, progress: progress)
+    }
+
+    /// What's running and hibernated, by the folder it's in and every folder above that, so
+    /// asking who's in a worktree is one lookup however many processes there are.
+    struct Occupied {
+        private let processes: [ProcessRecord]
+        /// Where the first process listed in each folder is in the list.
+        private var first: [String: Int] = [:]
+        private var hibernated = Set<String>()
+
+        init(_ processes: [ProcessRecord], _ hibernated: [HibernationRecord]) {
+            self.processes = processes
+            for (index, process) in processes.enumerated() {
+                // Git's file-watching daemon quits by itself when its worktree goes.
+                guard let folder = process.cwd, first[folder] == nil, !process.args.contains("fsmonitor--daemon") else { continue }
+                first[folder] = index
+                // Once a folder is in, so is everything above it.
+                Self.eachParent(of: folder) { parent in
+                    guard first[parent] == nil else { return false }
+                    first[parent] = index
+                    return true
+                }
+            }
+            for record in hibernated where self.hibernated.insert(record.cwd).inserted {
+                Self.eachParent(of: record.cwd) { self.hibernated.insert($0).inserted }
             }
         }
-        return DiskReport(worktrees: sorted, progress: progress)
+
+        /// The process working in this folder or below it, if any.
+        func process(in folder: String) -> ProcessRecord? { first[folder].map { processes[$0] } }
+
+        func hasHibernated(in folder: String) -> Bool { hibernated.contains(folder) }
+
+        private static func eachParent(of folder: String, _ visit: (String) -> Bool) {
+            var rest = folder[...]
+            while let slash = rest.lastIndex(of: "/"), slash != rest.startIndex {
+                rest = rest[..<slash]
+                guard visit(String(rest)) else { return }
+            }
+        }
     }
 
     /// Everything that keeps a worktree where it is. Git's answer counts only once it has one.
@@ -445,20 +494,24 @@ public enum IdleWorktrees {
         _ worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, processes: [ProcessRecord], hibernated: [HibernationRecord],
         running: [String: String] = [:]
     ) -> [Hold] {
+        holds(worktree, usage: usage, git: git, occupied: Occupied(processes, hibernated), running: running)
+    }
+
+    static func holds(
+        _ worktree: LinkedWorktree, usage: DiskUsage?, git: GitState?, occupied: Occupied, running: [String: String] = [:]
+    ) -> [Hold] {
         var holds: [Hold] = []
-        if let what = running[worktree.path] { holds.append(.inUse(what)) }
+        if let what = worktree.places.lazy.compactMap({ running[$0] }).first { holds.append(.inUse(what)) }
         if let git {
-            if !git.answered { holds.append(.unchecked) }
+            if !git.answered || git.hasUnknownChanges { holds.append(.unchecked) }
             if let changes = git.changes, changes > 0 { holds.append(.changes(changes)) }
             if let commits = git.unsavedCommits, commits > 0 { holds.append(.unsavedCommits(commits)) }
+            if let bytes = git.changedBytes, bytes > GitState.saveLimit { holds.append(.tooBigToSave(bytes)) }
         }
-        // Git's file-watching daemon quits by itself when its worktree goes.
-        if let process = processes.first(where: { ($0.cwd.map { Paths.contains(worktree.path, $0) } ?? false) && !$0.args.contains("fsmonitor--daemon") }) {
-            holds.append(.inUse(process.executable))
-        }
-        if hibernated.contains(where: { Paths.contains(worktree.path, $0.cwd) }) { holds.append(.hibernated) }
+        if let process = worktree.places.lazy.compactMap({ occupied.process(in: $0) }).first { holds.append(.inUse(process.executable)) }
+        if worktree.places.contains(where: occupied.hasHibernated) { holds.append(.hibernated) }
         if worktree.locked { holds.append(.locked) }
-        if worktree.hasSubmodules { holds.append(.submodules) }
+        if worktree.hasSubmodules || git?.hasSubmoduleFiles == true { holds.append(.submodules) }
         if let operation = worktree.operation { holds.append(.busy(operation)) }
         if let nested = usage?.nested.first { holds.append(.nested(nested)) }
         if usage?.incomplete == true { holds.append(.unreadable) }

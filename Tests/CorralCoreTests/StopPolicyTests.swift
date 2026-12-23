@@ -25,13 +25,26 @@ struct StopPolicyTests {
         #expect(StopPolicy.of(group(.agents, "aider", agent: agent(iterm, resumable: false))) == .stop)
     }
 
+    /// Hibernate in the panel and `corral hibernate` take the idle ones, so what counts as idle
+    /// decides what stops.
+    @Test func onlyAgentsThatAreDoneAreIdle() {
+        var agent = agent(AgentHost(kind: .terminal, name: "iTerm"), resumable: true)
+        agent.lastActive = now.addingTimeInterval(-3 * 3600)
+        #expect(agent.isIdle(for: 3600, now: now))
+        #expect(!agent.isIdle(for: 4 * 3600, now: now))
+        agent.state = .waiting
+        #expect(!agent.isIdle(for: 3600, now: now), "it's waiting for an answer")
+        agent.state = .working
+        #expect(!agent.isIdle(for: 0, now: now))
+    }
+
     @Test func appsKeepTheirOwnSessions() {
         let codex = AgentHost(kind: .app, name: "Codex Desktop", bundleID: "com.openai.codex")
         guard case let .managed(managed) = StopPolicy.of(group(.agents, "codex", agent: agent(codex, resumable: false))) else {
             Issue.record("Codex Desktop's server should be left to the app")
             return
         }
-        #expect(managed.caption == "Codex Desktop")
+        #expect(managed.reason.hasPrefix("Codex Desktop runs this session"))
     }
 
     @Test func containerVMsAndAgentProxiesAreLeftAlone() {
@@ -45,7 +58,7 @@ struct StopPolicyTests {
             return
         }
         #expect(docker.command == nil)
-        #expect(docker.caption == "quit Docker Desktop to free it")
+        #expect(docker.reason.hasSuffix("Quit Docker Desktop to stop it cleanly."))
         if case .stop = StopPolicy.of(group(.shared, "QEMU")) { Issue.record("QEMU is a VM") }
     }
 

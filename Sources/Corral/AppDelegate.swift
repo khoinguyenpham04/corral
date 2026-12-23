@@ -17,11 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.disableSuddenTermination()
         store = AppStore(demo: CommandLine.arguments.contains("--demo"))
         panel = PanelController(model: store.model)
-        settingsWindow = SettingsWindowController(
-            settings: store.settings,
-            checkForUpdates: { [weak self] in await self?.store.updates.check() ?? "" },
-            uninstall: { [weak self] in self?.store.uninstall() }
-        )
+        settingsWindow = SettingsWindowController(model: store.model, updates: store.updates) { [weak self] in self?.store.uninstall() }
         statusItem = StatusItemController(onClick: { [weak self] in self?.togglePanel() }, menu: { [weak self] in self?.menu() ?? NSMenu() })
 
         store.model.actions.openSettings = { [weak self] in
@@ -84,8 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showPanel() {
         guard !panel.isVisible else { return }
         let visible = statusItem.isOnScreen
-        store.model.notice = visible || UserDefaults.standard.bool(forKey: "hiddenIconNoticeDismissed") ? nil
-            : "Your menu bar is full, so Corral's icon is hidden. Press \(store.settings.shortcut?.display ?? "the shortcut") to open Corral, or ⌘-drag other icons out of the menu bar to make room."
+        store.model.hidesIcon = !visible && !UserDefaults.standard.bool(forKey: "hiddenIconNoticeDismissed")
         panel.show(below: visible ? statusItem.button : nil)
     }
 
@@ -110,27 +105,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
         }
         let idle = store.settings.readOnly ? [] : store.model.idleAgents(in: store.latest)
-        let hibernate = NSMenuItem(
-            title: store.settings.readOnly ? "Read-Only Mode Is On" : idle.isEmpty ? "No Idle Agents" : "Hibernate \(idle.count) Idle Agent\(idle.count == 1 ? "" : "s") (\(Format.bytes(idle.reduce(0) { $0 + $1.memory })))",
-            action: idle.isEmpty ? nil : #selector(hibernateIdle), keyEquivalent: ""
-        )
-        hibernate.target = self
-        menu.addItem(hibernate)
-        // Say which agents it will stop before it does.
-        for group in idle.prefix(6) {
-            let idleFor = Format.idle(group.agent?.idleFor(now: Date()) ?? 0).lowercased()
-            let entry = NSMenuItem(title: "\(group.displayTitle) · \(idleFor)", action: nil, keyEquivalent: "")
-            entry.indentationLevel = 1
-            entry.isEnabled = false
-            menu.addItem(entry)
+        if !idle.isEmpty {
+            menu.addItem(item("Hibernate \(idle.count) Idle Agent\(idle.count == 1 ? "" : "s") (\(Format.bytes(idle.reduce(0) { $0 + $1.memory })))", #selector(hibernateIdle), key: ""))
+            // Say which agents it will stop before it does.
+            for title in idle.prefix(6).map(\.displayTitle) + (idle.count > 6 ? ["and \(idle.count - 6) more"] : []) {
+                let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                entry.indentationLevel = 1
+                entry.isEnabled = false
+                menu.addItem(entry)
+            }
+            menu.addItem(.separator())
         }
-        if idle.count > 6 {
-            let more = NSMenuItem(title: "and \(idle.count - 6) more", action: nil, keyEquivalent: "")
-            more.indentationLevel = 1
-            more.isEnabled = false
-            menu.addItem(more)
-        }
-        menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         menu.addItem(item("Send Feedback…", #selector(sendFeedback), key: ""))
         menu.addItem(.separator())

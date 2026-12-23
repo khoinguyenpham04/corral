@@ -6,26 +6,27 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController {
     private var window: NSWindow?
-    private let settings: CorralSettings
-    private let checkForUpdates: @MainActor () async -> String
+    private let model: PanelModel
+    private let updates: Updates
     private let uninstall: @MainActor () -> Void
 
-    init(settings: CorralSettings, checkForUpdates: @escaping @MainActor () async -> String, uninstall: @escaping @MainActor () -> Void) {
-        self.settings = settings
-        self.checkForUpdates = checkForUpdates
+    init(model: PanelModel, updates: Updates, uninstall: @escaping @MainActor () -> Void) {
+        self.model = model
+        self.updates = updates
         self.uninstall = uninstall
     }
 
     func show() {
         if window == nil {
-            let controller = NSHostingController(rootView: SettingsView(settings: settings, checkForUpdates: checkForUpdates, uninstall: uninstall))
+            // The window is as tall as what's in it, so nothing scrolls unless the screen is short.
+            let tallest = (NSScreen.main?.visibleFrame.height ?? 800) - 40
+            let view = SettingsView(settings: model.settings, model: model, updates: updates, uninstall: uninstall).frame(maxHeight: tallest)
+            let controller = NSHostingController(rootView: view)
+            controller.sizingOptions = .preferredContentSize
             let window = NSWindow(contentViewController: controller)
             window.title = "Corral Settings"
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
+            window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 500, height: 760))
             window.center()
             self.window = window
         }
@@ -34,152 +35,165 @@ final class SettingsWindowController {
     }
 }
 
+/// One line per setting: its name and its control. What else there is to say about one is in its
+/// tooltip.
 struct SettingsView: View {
     @Bindable var settings: CorralSettings
-    let checkForUpdates: @MainActor () async -> String
+    let model: PanelModel
+    let updates: Updates
     let uninstall: @MainActor () -> Void
-    @State private var updateStatus = ""
-    @State private var checking = false
-    @State private var launchAtLogin = LoginItem.isEnabled
-    @State private var installedAt = CommandLineTool.installedAt
-    @State private var installError: String?
-
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        return "\(info?["CFBundleShortVersionString"] as? String ?? "dev") (\(info?["CFBundleVersion"] as? String ?? "0"))"
-    }
+    @State private var opensAtLogin = LoginItem.isEnabled
+    @State private var command = CommandLineTool.installedAt
+    @State private var commandError: String?
+    @State private var updateStatus: (message: String, detail: String?)?
+    @State private var isChecking = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            BrandBand(subtitle: "Memory by worktree")
-            Form {
-                Section("General") {
-                    Toggle("Open Corral at login", isOn: $launchAtLogin)
-                        .onChange(of: launchAtLogin) { LoginItem.set(launchAtLogin) }
-                    Picker("Menu bar shows", selection: $settings.menuBarStyle) {
-                        ForEach(MenuBarStyle.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    LabeledContent("Open the panel with") {
-                        ShortcutRecorder(shortcut: $settings.shortcut)
-                    }
-                }
+        ViewThatFits(in: .vertical) {
+            form.fixedSize(horizontal: false, vertical: true)
+            form
+        }
+        .frame(width: 460)
+    }
 
-                Section {
-                    Toggle("Read-only: never stop or move anything", isOn: $settings.readOnly)
-                        .disabled(settings.readOnlyIsManaged)
-                } header: {
-                    Text("Safety")
-                } footer: {
-                    Text(settings.readOnlyIsManaged
-                        ? "Your organization turned on read-only mode."
-                        : "Corral logs everything it stops, hibernates, wakes or moves to the Trash. See it under Activity in the panel, or run `corral log`.")
-                        .foregroundStyle(.secondary)
+    private var form: some View {
+        Form {
+            Section {
+                Toggle("Open at login", isOn: $opensAtLogin)
+                    .onChange(of: opensAtLogin) { LoginItem.set(opensAtLogin) }
+                LabeledContent("Shortcut") { ShortcutRecorder(shortcut: $settings.shortcut) }
+                    .help("Opens and closes Corral from any app")
+                Picker("Menu bar shows", selection: $settings.menuBarStyle) {
+                    ForEach(MenuBarStyle.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                terminal
+                commandLineTool
+                Toggle("Read-only", isOn: $settings.readOnly)
+                    .disabled(settings.readOnlyIsManaged)
+                    .help("Corral never stops, hibernates or moves anything." + (settings.readOnlyIsManaged ? " Your organization turned this on." : ""))
+            }
 
-                Section {
-                    Picker("Agents count as idle after", selection: $settings.idleMinutes) {
-                        ForEach([15, 30, 60, 120, 240], id: \.self) { minutes in
-                            Text(minutes < 60 ? "\(minutes) minutes" : "\(minutes / 60) hour\(minutes == 60 ? "" : "s")").tag(minutes)
-                        }
-                    }
-                    Toggle("Include Claude Desktop sessions", isOn: $settings.hibernateDesktopSessions)
-                    Toggle("Hibernate idle agents automatically", isOn: $settings.autoHibernate)
-                        .disabled(settings.readOnly || settings.isManaged("autoHibernate"))
-                    if settings.autoHibernate {
-                        Picker("After", selection: $settings.autoHibernateHours) {
-                            ForEach([1, 2, 4, 8, 24], id: \.self) { Text("\($0) hour\($0 == 1 ? "" : "s") idle").tag($0) }
-                        }
-                        .disabled(settings.isManaged("autoHibernateHours"))
-                    }
-                } header: {
-                    Text("Hibernate")
-                } footer: {
-                    Text("Hibernating stops an agent's process and frees its memory. The session stays on disk, so Wake picks up where you left off. Agents that are working are never stopped.")
-                        .foregroundStyle(.secondary)
+            Section("Agents") {
+                Picker("Suggest hibernating", selection: $settings.idleMinutes) {
+                    ForEach(options([15, 30, 60, 120, 240], settings.idleMinutes), id: \.self) { Text("After \(Self.duration(minutes: $0)) idle").tag($0) }
                 }
-
-                Section("Alerts") {
-                    Toggle("Notify when memory pressure rises", isOn: $settings.pressureAlerts)
-                    Toggle("Notify when swap passes", isOn: $settings.swapAlert)
-                    if settings.swapAlert {
-                        Stepper("\(settings.swapAlertGB) GB", value: $settings.swapAlertGB, in: 2...128, step: 2)
-                    }
+                .help("Hibernating stops an agent and frees its memory. Waking it picks up where it left off.")
+                Picker("Hibernate automatically", selection: hibernateAfter) {
+                    ForEach(hibernateChoices, id: \.self) { Text($0 == 0 ? "Never" : "After \(Self.duration(minutes: $0 * 60)) idle").tag($0) }
                 }
+                .disabled(settings.readOnly || hibernateChoices.count == 1)
+                .help("Agents that are working or need you are left alone")
+                Toggle("Hibernate Claude Desktop sessions", isOn: $settings.hibernateDesktopSessions)
+            }
 
-                Section {
-                    Picker("Resume terminal sessions in", selection: $settings.resumeTerminal) {
-                        Text("The terminal they ran in").tag("auto")
-                        ForEach(Resumer.terminals.filter { Resumer.isInstalled($0.id) }, id: \.id) { Text($0.name).tag($0.id) }
-                        Text("Copy the command").tag("copy")
-                    }
-                } header: {
-                    Text("Wake")
-                } footer: {
-                    Text("Corral types the resume command into the original iTerm or Terminal tab when it's free, or opens a new window. Open in Terminal uses your choice here, or the terminal you last used.")
-                        .foregroundStyle(.secondary)
+            Section("Notifications") {
+                Toggle("Low memory", isOn: $settings.pressureAlerts)
+                Picker("Memory moved to disk", selection: swapLimit) {
+                    Text("Never").tag(0)
+                    ForEach(options([4, 8, 16, 32, 64], settings.swapAlertGB), id: \.self) { Text("Over \($0) GB").tag($0) }
                 }
+                .help("macOS moves memory to disk, called swap, when it runs out. Everything gets slower then.")
+            }
 
-                Section {
-                    LabeledContent("corral") {
-                        if let installedAt {
-                            Text(Format.path(installedAt.path)).foregroundStyle(.secondary).textSelection(.enabled)
-                        } else {
-                            Button("Install") {
-                                do {
-                                    installedAt = try CommandLineTool.install()
-                                    installError = nil
-                                } catch {
-                                    installError = error.localizedDescription
-                                }
-                            }
-                        }
-                    }
-                    if let installError { Text(installError).foregroundStyle(.red).font(.caption) }
-                } header: {
-                    Text("Command line")
-                } footer: {
-                    Text("`corral ls`, `corral hibernate`, `corral wake` and `corral status`, for you, your scripts and your agents.")
-                        .foregroundStyle(.secondary)
-                }
-
-                Section {
-                    LabeledContent("Version", value: version)
-                    Toggle("Check for updates every day", isOn: $settings.checkForUpdates)
-                        .disabled(settings.isManaged("checkForUpdates"))
-                    LabeledContent {
-                        Button(checking ? "Checking…" : "Check Now") {
-                            checking = true
-                            Task {
-                                updateStatus = await checkForUpdates()
-                                checking = false
-                            }
-                        }
-                        .disabled(checking)
-                    } label: {
-                        Text(updateStatus.isEmpty ? "Updates" : updateStatus).foregroundStyle(updateStatus.isEmpty ? .primary : .secondary)
-                    }
-                    Link("Send Feedback…", destination: UpdateCheck.feedback)
-                    Link("Source code on GitHub", destination: URL(string: UpdateCheck.project)!)
-                } footer: {
-                    Text("Corral asks GitHub for new releases. It needs no account and never asks for a password. Updates are checked against their published fingerprint before they're installed.")
-                        .foregroundStyle(.secondary)
-                }
-
-                Section {
-                    LabeledContent {
-                        Button("Uninstall…", role: .destructive) { uninstall() }
-                    } label: {
-                        Text("Uninstall Corral")
-                    }
-                } footer: {
-                    Text("Moves Corral to the Trash and removes its settings, activity log, `corral` command and login item.")
-                        .foregroundStyle(.secondary)
+            // Further below the last group than its own rows are, though it has no name.
+            Section(header: Color.clear.frame(height: 1).accessibilityHidden(true)) {
+                update
+                Toggle("Check for updates daily", isOn: $settings.checkForUpdates)
+                    .disabled(settings.isManaged("checkForUpdates"))
+                    .help("Corral asks GitHub for new releases, without an account")
+                HStack(spacing: 16) {
+                    Link("Send Feedback", destination: UpdateCheck.feedback)
+                    Link("View on GitHub", destination: URL(string: UpdateCheck.project)!)
+                    Spacer()
+                    Button("Uninstall Corral…", role: .destructive, action: uninstall)
                 }
             }
-            .formStyle(.grouped)
         }
-        .frame(width: 500, height: 760)
-        .ignoresSafeArea(edges: .top)
+        .formStyle(.grouped)
+    }
+
+    private var terminal: some View {
+        Picker("Terminal", selection: $settings.resumeTerminal) {
+            Text("Automatic").tag("auto")
+            Divider()
+            ForEach(Resumer.terminals.filter { Resumer.isInstalled($0.id) }, id: \.id) { terminal in
+                Label { Text(terminal.name) } icon: {
+                    if let icon = Icons.menu(terminal.id) { Image(nsImage: icon) }
+                }
+                .tag(terminal.id)
+            }
+            Divider()
+            Text("Copy the command instead").tag("copy")
+        }
+        .help("Where Corral wakes agents and opens folders. Automatic wakes an agent in the terminal it ran in.")
+    }
+
+    @ViewBuilder private var commandLineTool: some View {
+        LabeledContent("Command line tool") {
+            if let command {
+                Text(Format.path(command.path)).textSelection(.enabled)
+            } else {
+                Button("Install") {
+                    do {
+                        command = try CommandLineTool.install()
+                        commandError = nil
+                    } catch {
+                        commandError = error.localizedDescription
+                    }
+                }
+            }
+        }
+        .help("Corral in a terminal. Try corral ls or corral hibernate.")
+        if let commandError { Text(commandError).foregroundStyle(.red) }
+    }
+
+    private var update: some View {
+        LabeledContent("Version \(UpdateCheck.currentVersion)") {
+            HStack(spacing: 8) {
+                if let updateStatus, model.update == nil { Text(updateStatus.message).help(updateStatus.detail ?? "") }
+                if let update = model.update {
+                    Button(model.installing ? "Installing…" : "Install \(update.version)") { model.actions.installUpdate(update) }.disabled(model.installing)
+                } else {
+                    Button("Check for Updates") {
+                        isChecking = true
+                        Task {
+                            updateStatus = await updates.check()
+                            isChecking = false
+                        }
+                    }
+                    .disabled(isChecking)
+                }
+            }
+        }
+    }
+
+    /// Off and how long in one menu: zero is off.
+    private var hibernateAfter: Binding<Int> {
+        Binding { settings.autoHibernate ? settings.autoHibernateHours : 0 } set: { hours in
+            settings.autoHibernate = hours > 0
+            if hours > 0 { settings.autoHibernateHours = hours }
+        }
+    }
+
+    /// Hours, after never. What a configuration profile sets leaves less to choose from.
+    private var hibernateChoices: [Int] {
+        let hours = settings.isManaged("autoHibernateHours") ? [settings.autoHibernateHours] : options([1, 2, 4, 8, 24], settings.autoHibernateHours)
+        guard settings.isManaged("autoHibernate") else { return [0] + hours }
+        return settings.autoHibernate ? hours : [0]
+    }
+
+    private var swapLimit: Binding<Int> {
+        Binding { settings.swapAlert ? settings.swapAlertGB : 0 } set: { limit in
+            settings.swapAlert = limit > 0
+            if limit > 0 { settings.swapAlertGB = limit }
+        }
+    }
+
+    /// The usual choices, and the one that's set when it's another, say from a configuration profile.
+    private func options(_ usual: [Int], _ current: Int) -> [Int] { usual.contains(current) ? usual : (usual + [current]).sorted() }
+
+    private static func duration(minutes: Int) -> String {
+        minutes % 60 == 0 ? DiskText.count(minutes / 60, "hour", "hours") : DiskText.count(minutes, "minute", "minutes")
     }
 }
 
@@ -191,18 +205,24 @@ struct ShortcutRecorder: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(recording ? "Press a shortcut…" : (shortcut?.display ?? "None")) {
-                recording ? stop() : start()
+            let canClear = shortcut != nil && !recording
+            Button {
+                shortcut = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
             }
-            .monospaced()
-            if shortcut != nil, !recording {
-                Button {
-                    shortcut = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .help("Remove the shortcut")
+            .opacity(canClear ? 1 : 0)
+            .disabled(!canClear)
+            Button {
+                recording ? stop() : start()
+            } label: {
+                // As wide as the longest it can say, so it keeps its size.
+                ZStack {
+                    Text("Press a shortcut").hidden()
+                    Text(recording ? "Press a shortcut" : shortcut?.display ?? "Record shortcut")
                 }
-                .buttonStyle(.plain)
-                .help("Remove the shortcut")
             }
         }
         .onDisappear { stop() }

@@ -20,14 +20,40 @@ scripts/build.sh --previews
 build/debug/Corral.app/Contents/MacOS/Corral --demo
 ```
 
-`--test` runs the test suite. `--previews` renders the panel, the README's hero image and the app icon to `build/previews` without launching the app. `--demo` runs the app with sample data, for screenshots.
+`--test` runs the test suite. `--previews` renders the panel, the README's hero image and the app icon to `build/previews` without launching the app. After it, `build/debug/corral-preview --check` checks the Disk tab's logic, `--live <folder>` drives the panel in a window with real clicks and keys (unlock the screen first), and `--bench 100` times it with 100 worktrees. `--demo` runs the app with sample data, for screenshots.
 
 `swift build` and `swift test` work too. The build script exists for machines without Xcode and for sandboxed shells.
 
 - `Sources/CorralCore`: sampling, classification, grouping, sessions, hibernation, worktree disk use, the activity log, update checks. No UI.
-- `Sources/CorralUI`: the Ink + ember design system and the panel (SwiftUI).
+- `Sources/CorralUI`: the panel, and the design system it's built from (SwiftUI).
 - `Sources/Corral`: the menu bar app (status item, panel window, notifications, hotkey, settings).
 - `Sources/CorralCLI`: `corral`.
+
+## Design
+
+The panel is 384 points wide, and everything in it starts and ends on a few lines, measured from its left edge. `Metrics` in `Theme.swift` has them.
+
+| Line | What's on it |
+| --- | --- |
+| 18 | Corral's star, headings, checkboxes, chevrons and the footer's first button start here |
+| 40 | Names start here, Corral's own included, and so do the icons inside an open row |
+| 274 | The status of something inside an open row ends here |
+| 302 | A row's buttons end here |
+| 366 | Sizes and the footer's last button end here |
+
+- **Text.** A row says what it is, where it belongs and how much it uses. Anything more goes in a tooltip. Each thing has one name everywhere, in the app and in `corral`: a worktree is Finished, Unfinished or Can't be moved, it's moved to the Trash, and it's restored from Recently deleted.
+- **Colour has a meaning.** Orange (`ember`) is what you can do, red (`coral`) is what can't be undone or was left running, yellow (`mango`) is what needs you, and blue (`moon`) is what can sleep. Inside an open row, an icon has the colour of its kind: yellow for servers, purple for builds, red for leaks. An orange star is an agent at work. Everything else is black, white or grey.
+- **One sky.** `Sky.swift` draws the range behind the header, and its hour says what the panel is about: sunset over Memory, red when memory is short, dusk when nothing runs, night over Disk and over agents that were just hibernated, dawn while worktrees move to the Trash. The main button has the sunset's colours, the bright ones only past its words. The README's picture and the installer show the same place, larger. There's no other decoration.
+- **Pixels.** A sky has nine flat colours. Between two of them, pixels take turns in an 8 × 8 pattern, and that's also how one hour gives way to the next. A pixel is 2 points.
+- **Words come first.** The light sinks around the words in the header, and `--check` fails if a letter there or on the main button has less than 4.5:1 contrast with what's behind it, at any hour, in dark or light. With Increase Contrast on, there's no sky.
+- **It costs next to nothing.** The sky moves 12 times a second in a layer of its own, for about 1% of one core or less, and only while the panel is open. In SwiftUI it took a whole core, because every frame drew the panel again. It stands still with Reduce Motion or Low Power Mode on.
+- **One filled button per page.** Stopping takes a second click on the same button. What can be undone takes one click, and the footer offers Undo. Buttons side by side are the same size.
+- **One fact, one place.** An open row leaves its ports and its agents' states to the lines inside it. The number at the top is what the rows under it add up to.
+- **Nothing jumps.** Rows have fixed heights, buttons that show on hover keep their place, and a grey bar stands in for a number until it's known.
+- **Logos.** Apps and agents show their own icon, as macOS draws it.
+- **Sizes.** `Format.bytes` counts memory like Activity Monitor, where 1 GB is 1,073,741,824 bytes. `Format.size` counts files like Finder, where it's 1,000,000,000.
+
+`DesignTests` fails when text joins words with a separator like "·", has a straight apostrophe, is set in capitals, or uses a smooth gradient, a blur or a monospaced font for anything but a port. For the rest, look at the pictures `--previews` draws.
 
 ## How it works
 
@@ -37,6 +63,9 @@ Corral reads the process table with `sysctl` and `libproc`, the same calls Activ
 - **Checkouts.** Groups belong to the git worktree of their working directory. Corral reads `.git` files directly and runs no `git` commands for this. It recognises worktrees made by Claude, Codex, T3 Code, Conductor and Cursor.
 - **Leaked processes.** A dev server whose parent has exited, and which launchd isn't running on purpose, is marked leaked. Daemons started on purpose (`turbo daemon`, `--daemon`) and tools working from a hidden folder in your home (`~/.git-ai`) aren't.
 - **Edit times.** "Edited 7 min ago" comes from FSEvents, ignoring `node_modules`, build output and dot-folders.
+- **Finding worktrees.** Corral reads each repository's `.git/worktrees`, for the repositories something has run in and those behind the folders agents keep worktrees in. One FSEvents stream covers the worktrees, those entries and the branches. A stream can start and still hear nothing, so Corral also writes to a folder of its own and expects to hear about it. Until it does, no worktree counts as Finished.
+- **Finished.** A worktree is Finished when all of these hold: its commits are in the default branch (by ancestry, or because merging them would change nothing, which catches squash merges); git lists no change but files in `WorktreeGit.isLeftover`; nothing in it was edited for a day; and nothing changed since Corral last asked git. `IdleWorktree.tier` decides, for the app and the CLI.
+- **Moving to the Trash.** `WorktreeTrash.clean` does one worktree at a time: ask git again, copy what git doesn't have to `~/Library/Application Support/Corral/Saved`, write down the move in `worktrees.json`, lock and rename its git entry, move the folder to the Trash, then look once more for anything written meanwhile. If macOS won't let Corral look in the Trash, it looks right before the move as well. A crash after any step leaves something `settle` finishes or undoes, and `SavedCopyTests` stops after each one. Copies are APFS clones, which take no space until the Trash is emptied.
 - **Hibernate.** Saves how to resume, then sends SIGTERM to an idle agent's process group, and SIGKILL after 3 seconds if it's still running. Every PID is re-checked against its start time first. Agents that are working are never stopped. Records live in `~/Library/Application Support/Corral/hibernated.json`, shared with the CLI.
 - **Stop.** The same signals, for servers and builds. `StopPolicy` decides what may be stopped, and the app and the CLI both follow it. Each action is appended to `activity.jsonl` in the same folder, with command lines masked for secrets.
 - **Updates.** Once a day, `git ls-remote --tags` against the repository, with prompts turned off so git never asks for anything. It never runs `/usr/bin/git`, which offers to install the developer tools on Macs without them.
