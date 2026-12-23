@@ -18,6 +18,8 @@ public struct PanelHost: View {
         VStack(spacing: 0) {
             PanelView(model: model)
                 .panelShadow(.black.opacity(0.42), radius: 26, y: 14)
+                // It grows as one piece. Without this, SwiftUI draws all that's in it again.
+                .geometryGroup()
                 .scaleEffect(appeared ? 1 : 0.975, anchor: .top)
                 .opacity(appeared ? 1 : 0)
                 .padding(PanelHost.shadowPadding)
