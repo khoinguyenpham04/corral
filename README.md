@@ -10,7 +10,7 @@ Corral lives in your menu bar. It groups everything running on your Mac by git w
 
 For macOS 14 or later, on Apple Silicon and Intel. Free and open source. This is an early preview.
 
-<img src="docs/hero.png" width="830" alt="Corral's panel open under its menu bar icon, with the sun setting behind a fence">
+<img src="docs/hero.png" width="830" alt="Corral's panel open under its menu bar icon, at night, with the moon over a fence">
 
 ## Install
 

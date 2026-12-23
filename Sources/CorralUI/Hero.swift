@@ -1,8 +1,8 @@
 import CorralCore
 import SwiftUI
 
-/// The README's hero image: the panel open under Corral's menu bar icon, with the sun setting on
-/// the desktop. CorralPreview renders it, and docs/hero.png is a copy.
+/// The README's hero image: the panel open under Corral's menu bar icon, with the moon
+/// over the desktop. CorralPreview renders it, and docs/hero.png is a copy.
 public struct HeroScene: View {
     /// As wide as GitHub shows it, so its pixels stay sharp.
     public static let size = CGSize(width: 830, height: 720)
@@ -18,8 +18,8 @@ public struct HeroScene: View {
             Palette.dark.panel
             // No stars behind the menu bar.
             SkyView(
-                sky: Sky(hour: .sunset, words: [CGRect(x: 0, y: 0, width: Self.size.width, height: MenuBarStrip.height + 4)]),
-                stage: Stage(size: Self.size, pixel: 4, sun: CGPoint(x: 704, y: 548), scale: 3.4)
+                sky: Sky(hour: .night, words: [CGRect(x: 0, y: 0, width: Self.size.width, height: MenuBarStrip.height + 4)]),
+                stage: Stage(size: Self.size, pixel: 4, sun: CGPoint(x: 710, y: 500), scale: 3.4)
             )
             MenuBarStrip()
             PanelView(model: model)

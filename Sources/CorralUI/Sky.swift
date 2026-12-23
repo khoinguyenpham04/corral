@@ -246,7 +246,8 @@ struct SkyScene {
             if let fence = look.fence { addFence(from: max(sun.x + fence.lowerBound, Float(sky.words.first?.maxX ?? 0) + 4), to: sun.x + fence.upperBound, sun: sun, look) }
         } else {
             scatterStars(where: isOpen)
-            if look.fence != nil { addFence(from: 0, to: width, sun: sun, look) }
+            // At night too: in a picture there are no words for it to run into.
+            if look.fence != nil || look.isMoon { addFence(from: 0, to: width, sun: sun, look) }
         }
     }
 
