@@ -90,6 +90,7 @@ Teaching Corral a new harness takes an entry in `Classifier.agentRole`, plus a s
 
 1. Bump `VERSION` and add a `## <version>` section to `CHANGELOG.md`. Commit and push.
 2. Run `scripts/release.sh`. It needs `gh`, signed in. It runs the tests, builds a universal (Apple Silicon + Intel) `.dmg`, and publishes a GitHub release with it and its SHA-256 attached and the changelog as its notes. `scripts/install.sh` downloads both from there and refuses a download whose fingerprint doesn't match. `--dry-run` builds without publishing.
+3. Deploy the website, since its download link has the version in it: `cd site && pnpm install && pnpm run deploy`. It needs a `cf` login for the Cloudflare account that has the domain.
 
 The README's Download link always points at the newest release, and running copies of Corral notice it within a day.
 
