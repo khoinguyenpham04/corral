@@ -11,6 +11,7 @@ import SwiftUI
 func runLive(directory: URL?) -> Int32 {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
+    NSApp.finishLaunching()
     let suite = "io.github.khoinguyenpham04.corral.live"
     let defaults = UserDefaults(suiteName: suite)!
     defaults.removePersistentDomain(forName: suite)
@@ -62,6 +63,20 @@ func runLive(directory: URL?) -> Int32 {
         }
     }
 
+    func ask(_ element: NSObject, _ attribute: String) -> Any? {
+        let selector = NSSelectorFromString(attribute)
+        return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+    }
+    /// Where VoiceOver finds the first thing called that, from the window's top left.
+    func place(of label: String, in element: NSObject, depth: Int = 0) -> CGPoint? {
+        if (ask(element, "accessibilityLabel") as? String)?.contains(label) == true, let frame = element.value(forKey: "accessibilityFrame") as? NSRect {
+            let frame = window.convertFromScreen(frame)
+            return CGPoint(x: frame.midX, y: window.frame.height - frame.midY)
+        }
+        guard depth < 40 else { return nil }
+        return (ask(element, "accessibilityChildren") as? [NSObject] ?? []).lazy.compactMap { place(of: label, in: $0, depth: depth + 1) }.first
+    }
+
     model.openCount += 1
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(nil)
@@ -79,15 +94,11 @@ func runLive(directory: URL?) -> Int32 {
     // What VoiceOver finds.
     var spoken: [String] = []
     func listen(_ element: NSObject, _ depth: Int = 0) {
-        func ask(_ attribute: String) -> Any? {
-            let selector = NSSelectorFromString(attribute)
-            return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
-        }
-        let label = ask("accessibilityLabel") as? String ?? ask("accessibilityTitle") as? String ?? ""
-        let value = ask("accessibilityValue").map { "\($0)" } ?? ""
-        if !label.isEmpty || !value.isEmpty { spoken.append("\(ask("accessibilityRole") ?? "?") | \(label) | \(value)") }
+        let label = ask(element, "accessibilityLabel") as? String ?? ask(element, "accessibilityTitle") as? String ?? ""
+        let value = ask(element, "accessibilityValue").map { "\($0)" } ?? ""
+        if !label.isEmpty || !value.isEmpty { spoken.append("\(ask(element, "accessibilityRole") ?? "?") | \(label) | \(value)") }
         guard depth < 40 else { return }
-        for child in ask("accessibilityChildren") as? [NSObject] ?? [] { listen(child, depth + 1) }
+        for child in ask(element, "accessibilityChildren") as? [NSObject] ?? [] { listen(child, depth + 1) }
     }
     // SwiftUI describes itself only once something asks the way VoiceOver does.
     NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
@@ -124,11 +135,14 @@ func runLive(directory: URL?) -> Int32 {
     let control = BenchWindow(contentRect: NSRect(x: -9000, y: -9000, width: 100, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     control.isReleasedWhenClosed = false
     control.contentView = NSHostingView(rootView: Color.clear.contentShape(Rectangle()).onTapGesture { bare += 1 })
-    control.orderFrontRegardless()
+    // Taps only come to the key window.
+    control.makeKeyAndOrderFront(nil)
     spin(0.3)
     click(50, 50, in: control)
     spin(0.3)
     control.close()
+    window.makeKeyAndOrderFront(nil)
+    spin(0.3)
     let tapsWork = bare == 1
     if tapsWork {
         click(28 + 120, y)
@@ -153,6 +167,13 @@ func runLive(directory: URL?) -> Int32 {
         expect(agreed == 0, "a double-click on the way in agrees to nothing")
         spin(0.7)
         picture("5-review-ready")
+        if tapsWork, let row = review.rows.first {
+            let at = place(of: row.item.worktree.label, in: window.contentView!)
+            if let at { click(at.x, at.y) }
+            spin(0.5)
+            expect(at != nil && model.review?.rows.filter { !$0.included }.map(\.id) == [row.id], "a click on a row there leaves that one out, and only that one")
+            picture("5-review-left-out")
+        }
         click(28 + 320, footer)
         expect(agreed == 1, "a click after that does")
         expect(scroll.contentView.bounds.minY < 2 || find(NSScrollView.self, in: window.contentView)!.contentView.bounds.minY < 2, "the page starts at its top")
@@ -181,7 +202,7 @@ func runLive(directory: URL?) -> Int32 {
     if let cursor = model.cursor, let index = model.list.entries.firstIndex(where: { $0.id == cursor }) {
         let visible = find(NSScrollView.self, in: window.contentView)!.contentView.bounds
         let at = model.list.offsets[index] + 8
-                expect(at >= visible.minY - 1 && at + 50 <= visible.maxY + 1, "the row the arrows are on is in view")
+        expect(at >= visible.minY - 1 && at + 50 <= visible.maxY + 1, "the row the arrows are on is in view")
     }
     for _ in 0..<30 {
         _ = model.press(.up)
