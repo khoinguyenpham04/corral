@@ -333,7 +333,7 @@ struct SavedCopyTests {
 
         // Still in the Trash, it's put back rather than made again.
         guard case let .failed(reason) = meadow.copies.restore(copy) else { Issue.record("restored from under the Trash"); return }
-        #expect(reason.hasPrefix("It's still in the Trash"))
+        #expect(reason.hasPrefix("It’s still in the Trash"))
 
         try meadow.emptyTrash()
         #expect(meadow.store.trashed.isEmpty)
@@ -356,7 +356,7 @@ struct SavedCopyTests {
         #expect(!(try meadow.refs()).contains("corral"))
         // All of it is back, so the copy goes; and once is enough.
         #expect(meadow.saved().isEmpty)
-        #expect(meadow.copies.restore(copy) == .failed("It's back where it was already."))
+        #expect(meadow.copies.restore(copy) == .failed("It’s back where it was already."))
         #expect(!meadow.copies.delete(copy))
         #expect(try meadow.files(dated: false) == files)
     }
@@ -502,7 +502,7 @@ struct SavedCopyTests {
             #expect(meadow.saved().count == 1)
             throw CocoaError(.fileWriteNoPermission)
         })
-        #expect(outcome.kept?.reason.hasPrefix("macOS couldn't move it") == true)
+        #expect(outcome.kept?.reason.hasPrefix("macOS couldn’t move it") == true)
         #expect(meadow.saved().isEmpty && meadow.store.trashed.isEmpty)
         #expect(try meadow.state() == state)
         #expect(try meadow.files() == files)
@@ -770,7 +770,7 @@ struct SavedCopyTests {
         try meadow.git("-C", meadow.main, "config", "filter.broken.smudge", "corral-no-such-filter")
         try meadow.git("-C", meadow.main, "config", "filter.broken.required", "true")
         try meadow.sandbox.file("meadow/.git/info/attributes", "* filter=broken\n")
-        try fails("Git couldn't check it out again.")
+        try fails("Git couldn’t check it out again.")
         // Someone makes a worktree there at that very moment: theirs stays.
         let gitPath = try #require(Subprocess.git)
         var racing = WorktreeTrash.Entries.git
@@ -779,7 +779,7 @@ struct SavedCopyTests {
             _ = Subprocess.run(gitPath, ["-C", main, "-c", "filter.broken.required=false", "worktree", "add", "-q", there, "-b", "theirs"], timeout: 30)
             return false
         }
-        #expect(SavedRestore(copies: meadow.copies, store: meadow.store, entries: racing).restore(copy) == .failed("Git couldn't check it out again. What Corral saved from it is still in the copy."))
+        #expect(SavedRestore(copies: meadow.copies, store: meadow.store, entries: racing).restore(copy) == .failed("Git couldn’t check it out again. What Corral saved from it is still in the copy."))
         #expect(try meadow.inside("symbolic-ref", "HEAD") == "refs/heads/theirs\n" && meadow.read("README.md") == "read me\n")
         try meadow.git("-C", meadow.main, "worktree", "remove", "--force", meadow.path)
         try FileManager.default.removeItem(atPath: meadow.root + "/wt")
@@ -787,7 +787,7 @@ struct SavedCopyTests {
         // The repository has moved.
         try FileManager.default.moveItem(atPath: meadow.main, toPath: meadow.root + "/moved")
         guard case let .failed(said) = meadow.copies.restore(copy) else { Issue.record("restored without a repository"); return }
-        #expect(said.hasPrefix("Its repository isn't at") && said.hasSuffix("What Corral saved from it is still in the copy."))
+        #expect(said.hasPrefix("Its repository isn’t at") && said.hasSuffix("What Corral saved from it is still in the copy."))
         try FileManager.default.moveItem(atPath: meadow.root + "/moved", toPath: meadow.main)
         // Its commit is gone.
         let manifest = try String(contentsOfFile: folder + "/manifest.json", encoding: .utf8)

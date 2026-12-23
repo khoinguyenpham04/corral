@@ -39,13 +39,13 @@ extension View {
         help(hovering ? text() : "")
     }
 
-    /// Where the keyboard is.
-    func keyRing(_ shows: Bool, radius: CGFloat) -> some View {
-        overlay { if shows { KeyRing(radius: radius) } }
+    /// Where the keyboard is, around a button.
+    func keyRing(_ shows: Bool) -> some View {
+        overlay { if shows { KeyRing(radius: Metrics.control / 2) } }
     }
 }
 
-private struct KeyRing: View {
+struct KeyRing: View {
     @Environment(\.palette) private var palette
     let radius: CGFloat
 

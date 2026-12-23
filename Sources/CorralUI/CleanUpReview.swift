@@ -1,8 +1,8 @@
 import CorralCore
 import Foundation
 
-/// The review before a clean-up: every worktree that would go, what Corral would save from
-/// each and what it wouldn't, checked while it's being read. A copy of its own, taken when it
+/// The review before worktrees move to the Trash: each one that would go, what Corral would save
+/// from it and what it wouldn't, checked while it's being read. A copy of its own, taken when it
 /// opened: what Corral measures meanwhile never changes what someone is about to agree to.
 public struct CleanUpReview: Sendable {
     public enum Check: Sendable, Equatable {
@@ -43,17 +43,8 @@ public struct CleanUpReview: Sendable {
     public var moving: String?
 
     public init(rows: [Row], openedAt: Date = Date()) {
-        self.rows = Self.byRepository(rows)
+        self.rows = rows
         self.openedAt = openedAt
-    }
-
-    /// Repositories in the order they first come up, with their worktrees together.
-    private static func byRepository(_ rows: [Row]) -> [Row] {
-        var order: [String: Int] = [:]
-        for row in rows where order[row.item.worktree.repoPath] == nil { order[row.item.worktree.repoPath] = order.count }
-        return rows.enumerated()
-            .sorted { (order[$0.element.item.worktree.repoPath] ?? 0, $0.offset) < (order[$1.element.item.worktree.repoPath] ?? 0, $1.offset) }
-            .map(\.element)
     }
 
     /// The ones that will move: checked by Corral, and left checked by the person.
@@ -95,53 +86,51 @@ public struct CleanUpReview: Sendable {
     // MARK: Laid out
 
     public enum Entry: Sendable, Equatable, Identifiable {
-        case repository(path: String, name: String)
         case row(Row, isOpen: Bool)
         case file(row: String, DiskText.FileLine)
         case more(row: String, Int)
+        /// Under a row's files, so they read as that row's and not the next one's.
+        case space(row: String)
 
         public var id: String {
             switch self {
-            case let .repository(path, _): "repository:" + path
             case let .row(row, _): row.id
             case let .file(row, file): row + "\n" + file.path
             case let .more(row, _): row + "\n"
+            case let .space(row): row + "\n\n"
             }
         }
 
         public var height: CGFloat {
             switch self {
-            case .repository: 30
-            case let .row(row, _): row.stays.map { 36 + 14 * CGFloat(CleanUpReview.lines($0)) } ?? 50
-            case .file, .more: 20
+            case let .row(row, _): row.stays.map { Metrics.row + Metrics.detailLine * CGFloat(CleanUpReview.lines($0) - 1) } ?? Metrics.row
+            case .file, .more: 22
+            case .space: 8
             }
         }
     }
 
     /// How many lines a reason takes, near enough: a row's height is set before it's drawn.
-    static func lines(_ reason: String) -> Int { min(5, max(1, (reason.count + 41) / 42)) }
+    static func lines(_ reason: String) -> Int { min(5, max(1, (reason.count + 51) / 52)) }
 
     /// The most files one row lists. Past that it says how many more there are.
     static let fileLimit = 200
 
     public var entries: [Entry] {
-        let grouped = Set(rows.map(\.item.worktree.repoPath)).count > 1
         var entries: [Entry] = []
         entries.reserveCapacity(rows.count)
-        var repository: String?
         for row in rows {
-            let worktree = row.item.worktree
-            if grouped, worktree.repoPath != repository {
-                repository = worktree.repoPath
-                entries.append(.repository(path: worktree.repoPath, name: worktree.repoName))
-            }
             let open = expanded.contains(row.id)
             entries.append(.row(row, isOpen: open))
             guard open, let plan = row.plan else { continue }
             let files = DiskText.files(plan)
             entries += files.prefix(Self.fileLimit).map { .file(row: row.id, $0) }
             if files.count > Self.fileLimit { entries.append(.more(row: row.id, files.count - Self.fileLimit)) }
+            entries.append(.space(row: row.id))
         }
         return entries
     }
+
+    /// How tall the page is.
+    var height: CGFloat { entries.reduce(12) { $0 + $1.height } }
 }

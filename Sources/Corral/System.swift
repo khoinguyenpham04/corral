@@ -9,7 +9,7 @@ enum LoginItem {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            NSLog("Corral: couldn't change the login item: \(error.localizedDescription)")
+            NSLog("Corral: couldn’t change the login item: \(error.localizedDescription)")
         }
     }
 }
@@ -40,7 +40,7 @@ enum CommandLineTool {
 
     @discardableResult
     static func install() throws -> URL {
-        guard let bundled else { throw InstallError(errorDescription: "This build of Corral doesn't include the command-line tool.") }
+        guard let bundled else { throw InstallError(errorDescription: "This build of Corral doesn’t include the command-line tool.") }
         let fm = FileManager.default
         let directory = directories.first { fm.isWritableFile(atPath: $0.path) } ?? directories[2]
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -48,7 +48,7 @@ enum CommandLineTool {
         if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil {
             try fm.removeItem(at: link)
         } else if fm.fileExists(atPath: link.path) {
-            throw InstallError(errorDescription: "\(link.path) already exists and isn't Corral's.")
+            throw InstallError(errorDescription: "\(link.path) already exists and isn’t Corral’s.")
         }
         try fm.createSymbolicLink(at: link, withDestinationURL: bundled)
         return link

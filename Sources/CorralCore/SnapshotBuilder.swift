@@ -346,7 +346,7 @@ struct SnapshotBuilder {
             var parts = [agent.host.name]
             if agent.title != nil { parts.append(agent.harness.displayName) }
             if let others = session?.otherTitles, !others.isEmpty { parts.append("+\(others.count) more") }
-            return parts.joined(separator: " · ")
+            return parts.joined(separator: ", ")
         }
         var names: [String] = []
         for member in members.sorted(by: { $0.footprint > $1.footprint }) {
@@ -355,6 +355,6 @@ struct SnapshotBuilder {
             if !names.contains(name) { names.append(name) }
             if names.count == 3 { break }
         }
-        return names.count > 1 ? names.joined(separator: " · ") : nil
+        return names.count > 1 ? names.joined(separator: ", ") : nil
     }
 }

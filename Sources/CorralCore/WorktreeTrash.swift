@@ -120,10 +120,10 @@ public enum WorktreeTrash {
 
     static let lockReason = "In the Trash, moved there by Corral. Put it back and Corral unlocks it; empty the Trash and Corral removes this entry."
     static let keptReason = "Kept by Corral: it holds work found nowhere else, commits no branch has or changes staged in it. Save that work, then remove this entry with git worktree remove --force --force."
-    static let unreadableReason = "Corral couldn't work out everything in it that needs a copy, so it stayed."
-    static let saveFailedReason = "Corral couldn't save a copy of what's in it, so it stayed."
-    static let changedReason = "There's new work in it since you looked, so it stayed. Review it again."
-    static let writtenReason = "Something changed in it while it was moving and Corral couldn't save that, so it's back where it was."
+    static let unreadableReason = "Corral couldn’t work out everything in it that needs a copy, so it stayed."
+    static let saveFailedReason = "Corral couldn’t save a copy of what’s in it, so it stayed."
+    static let changedReason = "There’s new work in it since you looked, so it stayed. Review it again."
+    static let writtenReason = "Something changed in it while it was moving and Corral couldn’t save that, so it’s back where it was."
 
     /// Whether an entry's lock is one of Corral's.
     static func isCorrals(_ reason: String) -> Bool {
@@ -224,7 +224,7 @@ public enum WorktreeTrash {
         guard Found.at(worktree.path) == .folder, pointsAt(admin, worktree.path),
               WorktreeCatalog.adminDir(ofGitFile: worktree.path + "/" + dotGit).map({ WorktreeCatalog.same($0, admin) }) == true
         else {
-            look.problem = "It's no longer a worktree of \(worktree.repoName) there."
+            look.problem = "It’s no longer a worktree of \(worktree.repoName) there."
             return look
         }
         look.identity = FolderIdentity(worktree.path)
@@ -249,7 +249,7 @@ public enum WorktreeTrash {
         }
         (look.nested, look.contents) = (nested, contents)
         guard let nested else {
-            look.problem = "Corral couldn't look in every folder inside it, so it can't tell what else would go with it."
+            look.problem = "Corral couldn’t look in every folder inside it, so it can’t tell what else would go with it."
             return look
         }
 
@@ -278,9 +278,9 @@ public enum WorktreeTrash {
         } else if look.contents == nil {
             look.problem = unreadableReason
         } else if look.commit == nil {
-            look.problem = "Corral couldn't tell which commit it's on, so it can't promise to bring it back."
+            look.problem = "Corral couldn’t tell which commit it’s on, so it can’t promise to bring it back."
         } else if state == .unknown {
-            look.problem = "Git couldn't say which branch it's on, so it stayed."
+            look.problem = "Git couldn’t say which branch it’s on, so it stayed."
         }
         return look
     }
@@ -339,7 +339,7 @@ public enum WorktreeTrash {
             func keep(_ reason: String) -> Outcome { .kept(Kept(worktree: item, reason: reason)) }
             guard look.problem == nil, let contents = look.contents, let commit = look.commit, let identity = look.identity,
                   let pointer = try? String(contentsOfFile: gitFile, encoding: .utf8)
-            else { return keep(look.problem ?? "Corral couldn't check it.") }
+            else { return keep(look.problem ?? "Corral couldn’t check it.") }
             // Nobody has agreed to what came after the review.
             if let before = checked.commit, before != commit || !checked.plan.covers(contents.plan) { return keep(changedReason) }
 
@@ -361,7 +361,7 @@ public enum WorktreeTrash {
             // Written down before the worktree changes, so a crash part way leaves something to finish from.
             guard store.addTrashed(record) else {
                 copies.discard(copy.folder)
-                return keep("Corral couldn't write down the move, so it didn't start it.")
+                return keep("Corral couldn’t write down the move, so it didn’t start it.")
             }
             try after(.recorded)
 
@@ -401,7 +401,7 @@ public enum WorktreeTrash {
             }
             guard try setAside() else {
                 undo()
-                return keep("Corral couldn't set aside its git entry, so it stayed.")
+                return keep("Corral couldn’t set aside its git entry, so it stayed.")
             }
 
             // Without Full Disk Access macOS keeps Corral from looking in the Trash. Then the
@@ -419,7 +419,7 @@ public enum WorktreeTrash {
                 // It may have moved all the same.
                 guard case let .trash(path) = place(of: record, dotGit: dotGit) else {
                     undo()
-                    return keep("macOS couldn't move it: \(error.localizedDescription)")
+                    return keep("macOS couldn’t move it: \(error.localizedDescription)")
                 }
                 record.trashedPath = path
             }
@@ -512,6 +512,19 @@ public enum WorktreeTrash {
             /// The branch was deleted or renamed.
             case gone
             case unknown
+
+            /// Why it isn't on `branch`, the one it was on, and what to do about it if there's
+            /// anything to do.
+            public func note(branch: String?) -> String {
+                let branch = branch ?? "its branch"
+                return switch self {
+                case .moved: "\(branch) has newer commits now, so it isn’t on that branch. Run git switch \(branch) in it to get them."
+                case .ahead: "It has new commits that are on no branch yet. Run git switch -c NAME in it to keep them."
+                case .taken: "\(branch) is open in another worktree now, so it isn’t on that branch."
+                case .gone: "\(branch) was deleted or renamed, so it isn’t on a branch."
+                case .unknown: "Git couldn’t switch it to \(branch)."
+                }
+            }
         }
         public var worktree: TrashedWorktree
         public var reason: Reason
@@ -561,19 +574,19 @@ public enum WorktreeTrash {
     private static func moveBack(_ item: TrashedWorktree, dotGit: String) -> String? {
         switch place(of: item, dotGit: dotGit) {
         case .back: return nil
-        case .restored: return "It's been moved out of the Trash already."
-        case .unknown: return "Corral can't find it right now. If it's on another disk, connect that disk."
-        case .gone: return "It's no longer in the Trash."
+        case .restored: return "It’s been moved out of the Trash already."
+        case .unknown: return "Corral can’t find it right now. If it’s on another disk, connect that disk."
+        case .gone: return "It’s no longer in the Trash."
         case let .trash(path):
             guard Found.at(item.path) == .missing else {
-                return "Something else is at \(Format.path(item.path)) now, so it's still in the Trash."
+                return "Something else is at \(Format.path(item.path)) now, so it’s still in the Trash."
             }
             guard let folders = FileCopy.makeFolders(to: Paths.parent(item.path)) else {
-                return "Corral couldn't make the folder it was in, \(Format.path(Paths.parent(item.path))). It's still in the Trash."
+                return "Corral couldn’t make the folder it was in, \(Format.path(Paths.parent(item.path))). It’s still in the Trash."
             }
             guard (try? FileManager.default.moveItem(atPath: path, toPath: item.path)) != nil else {
                 FileCopy.removeEmpty(folders)
-                return "macOS couldn't move it back. It's still in the Trash."
+                return "macOS couldn’t move it back. It’s still in the Trash."
             }
             return nil
         }

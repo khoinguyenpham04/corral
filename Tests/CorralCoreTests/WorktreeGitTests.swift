@@ -213,7 +213,7 @@ struct WorktreeReportTests {
         let tomorrow = Date().addingTimeInterval(2 * 86_400)
         // A day on it's measured again; measured just now or not, nobody touched it since.
         #expect(report()["feature"]?.landing == .landed(into: "main"))
-        #expect(report()["feature"]?.tier(now: tomorrow) == .ready)
+        #expect(report()["feature"]?.tier(now: tomorrow) == .finished)
 
         let path = try #require(report()["feature"]?.id)
         let before = try #require(store.measured[path])
@@ -222,10 +222,10 @@ struct WorktreeReportTests {
         let after = report()
         #expect(after["feature"]?.git?.work == 1)
         #expect(after["feature"]?.isStale == false)
-        #expect(after["feature"]?.tier(now: tomorrow) == .review)
+        #expect(after["feature"]?.tier(now: tomorrow) == .unfinished)
         #expect(store.measured[path]?.git.work == 1)
         #expect(store.measured[path]?.measuredAt == before.measuredAt)
-        #expect(after["locked"]?.isStale == true && after["locked"]?.tier() == .keep)
+        #expect(after["locked"]?.isStale == true && after["locked"]?.tier() == .blocked)
         // Sizes last a day here.
         #expect(monitor.isSizeStale(try #require(after["feature"]?.worktree), entry: store.measured[path], limit: WorktreeMonitor.unheardBackstop, now: tomorrow))
     }

@@ -7,7 +7,7 @@ public enum MenuBarStyle: String, CaseIterable, Sendable {
     public var label: String {
         switch self {
         case .icon: "Icon only"
-        case .memory: "Icon and worktree memory"
+        case .memory: "Icon and memory"
         case .idle: "Icon and idle agents"
         }
     }
@@ -58,8 +58,12 @@ public final class CorralSettings {
     public var skippedUpdate: String? { didSet { defaults.set(skippedUpdate, forKey: "skippedUpdate") } }
     /// Leaked servers the user chose to keep running, by group id.
     public var keptServers: Set<String> { didSet { defaults.set(Array(keptServers), forKey: "keptServers") } }
+    /// The tab the panel opens on: the one it was last on.
+    public var tab: PanelTab { didSet { defaults.set(tab.rawValue, forKey: "tab") } }
     /// How the Disk tab orders its worktrees.
     public var diskSort: DiskSort { didSet { defaults.set(diskSort.rawValue, forKey: "diskSort") } }
+    /// The Disk tab's list was long enough to search, last time it loaded.
+    public var hasLongList: Bool { didSet { defaults.set(hasLongList, forKey: "hasLongList") } }
     /// Worktrees someone checked or unchecked on the Disk tab, by path.
     public var diskChoices: [String: DiskChoice] { didSet { defaults.set(diskChoices.mapValues(\.stored), forKey: "diskChoices") } }
     public var shortcut: Shortcut? {
@@ -86,7 +90,9 @@ public final class CorralSettings {
         menuBarStyle = MenuBarStyle(rawValue: defaults.string(forKey: "menuBarStyle") ?? "") ?? .icon
         resumeTerminal = defaults.string(forKey: "resumeTerminal") ?? "auto"
         keptServers = Set(defaults.stringArray(forKey: "keptServers") ?? [])
+        tab = PanelTab(rawValue: defaults.string(forKey: "tab") ?? "") ?? .memory
         diskSort = DiskSort(rawValue: defaults.string(forKey: "diskSort") ?? "") ?? .size
+        hasLongList = flag("hasLongList", false)
         diskChoices = (defaults.dictionary(forKey: "diskChoices") as? [String: String] ?? [:]).compactMapValues(DiskChoice.init(stored:))
         readOnly = flag("readOnly", false)
         checkForUpdates = flag("checkForUpdates", true)

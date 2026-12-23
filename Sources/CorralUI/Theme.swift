@@ -2,98 +2,59 @@ import AppKit
 import CorralCore
 import SwiftUI
 
-/// Ink neutrals, ember orange, and mango, lavender and coral accents.
+/// Ink neutrals, and three colours that each mean one thing: ember is what you can do, coral is
+/// what can't be undone or was left running, mango is what needs you.
 public struct Palette: Sendable {
-    public let isDark: Bool
     public let panel: Color
-    public let card: Color
+    /// Behind a row under the pointer, and behind a notice.
     public let hover: Color
-    public let hairline: Color
-    public let rim: Color
-    public let track: Color
+    /// Behind a control: a button, the search field, the tabs.
+    public let control: Color
+    /// The tab that's on.
+    public let selected: Color
+    public let line: Color
     public let text: Color
     public let text2: Color
+    /// Chevrons, prompts and what can't be used right now.
     public let text3: Color
     public let ember: Color
-    public let mango: Color
-    public let lavender: Color
     public let coral: Color
     /// Coral as a button's fill, under white text.
     public let coralFill: Color
-    /// Mango dark enough to read as text on the panel.
-    public let mangoText: Color
-    public let pink: Color
-    public let graphite: Color
-    public let quiet: Color
-    public let mint: Color
-    public let onEmber: Color
+    public let mango: Color
+    public let onFill: Color
 
     public static let dark = Palette(
-        isDark: true,
         panel: Color(hex: 0x141414),
-        card: Color(hex: 0x1C1C1C),
-        hover: Color.white.opacity(0.045),
-        hairline: Color.white.opacity(0.08),
-        rim: Color.white.opacity(0.10),
-        track: Color.white.opacity(0.06),
+        hover: Color.white.opacity(0.05),
+        control: Color.white.opacity(0.09),
+        selected: Color(hex: 0x3A3A3A),
+        line: Color.white.opacity(0.10),
         text: Color(hex: 0xF4F4F4),
         text2: Color(hex: 0xA3A3A3),
-        text3: Color(hex: 0x6E6E6E),
+        text3: Color(hex: 0x808080),
         ember: Color(hex: 0xFF5214),
-        mango: Color(hex: 0xFFB834),
-        lavender: Color(hex: 0xBD7AFF),
         coral: Color(hex: 0xFF6967),
         coralFill: Color(hex: 0xEF4F4C),
-        mangoText: Color(hex: 0xFFB834),
-        pink: Color(hex: 0xFF89A5),
-        graphite: Color(hex: 0x6B6B6B),
-        quiet: Color(hex: 0x3A3A3A),
-        mint: Color(hex: 0x3DD68C),
-        onEmber: .white
+        mango: Color(hex: 0xFFB834),
+        onFill: .white
     )
 
     public static let light = Palette(
-        isDark: false,
         panel: Color(hex: 0xFFFFFF),
-        card: Color(hex: 0xF6F5F3),
-        hover: Color.black.opacity(0.035),
-        hairline: Color.black.opacity(0.08),
-        rim: Color.black.opacity(0.10),
-        track: Color.black.opacity(0.06),
+        hover: Color.black.opacity(0.04),
+        control: Color.black.opacity(0.06),
+        selected: Color(hex: 0xFFFFFF),
+        line: Color.black.opacity(0.10),
         text: Color(hex: 0x141414),
         text2: Color(hex: 0x5C5C5C),
-        text3: Color(hex: 0x8F8F8F),
+        text3: Color(hex: 0x757575),
         ember: Color(hex: 0xF5490C),
-        mango: Color(hex: 0xF29B00),
-        lavender: Color(hex: 0xA25BF0),
-        coral: Color(hex: 0xE5413E),
+        coral: Color(hex: 0xD0312D),
         coralFill: Color(hex: 0xE5413E),
-        mangoText: Color(hex: 0xA66300),
-        pink: Color(hex: 0xF0708F),
-        graphite: Color(hex: 0xB4B4B4),
-        quiet: Color(hex: 0xDADADA),
-        mint: Color(hex: 0x1FA866),
-        onEmber: .white
+        mango: Color(hex: 0xA06000),
+        onFill: .white
     )
-
-    public func color(for bucket: Bucket) -> Color {
-        switch bucket {
-        case .agents: ember
-        case .stacks: mango
-        case .build: lavender
-        case .shared: graphite
-        case .leaked: coral
-        case .other: quiet
-        }
-    }
-
-    public func color(for pressure: SystemMemory.Pressure) -> Color {
-        switch pressure {
-        case .normal: mint
-        case .warning: mango
-        case .critical: coral
-        }
-    }
 }
 
 private struct PaletteKey: EnvironmentKey {
@@ -121,27 +82,69 @@ public struct Themed<Content: View>: View {
     }
 }
 
-/// The type system: SF Pro for reading, New York italic for the wordmark, SF Mono for numbers,
-/// ports and small caps labels.
+/// The type system: SF Pro for everything people read, New York italic for the wordmark, and
+/// SF Mono only for what a machine reads, like a port.
 public enum Typeface {
     public static func wordmark(_ size: CGFloat = 21) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
-    public static let figure = Font.system(size: 36, weight: .light).monospacedDigit()
-    public static let label = Font.system(size: 9.5, weight: .medium, design: .monospaced)
+    public static let figure = Font.system(size: 40, weight: .light).monospacedDigit()
+    /// The unit after the figure, and what the figure is of.
+    static let unit = Font.system(size: 15)
+    static let heading = Font.system(size: 13, weight: .semibold)
     public static let title = Font.system(size: 13, weight: .medium)
-    public static let body = Font.system(size: 12.5)
-    /// A row's one line under its name.
-    public static let status = Font.system(size: 11.5)
-    public static let caption = Font.system(size: 11)
-    public static let number = Font.system(size: 12, weight: .medium, design: .monospaced)
-    public static let smallNumber = Font.system(size: 11, design: .monospaced)
-    public static let port = Font.system(size: 11, weight: .medium, design: .monospaced)
+    static let body = Font.system(size: 12.5)
+    /// A row's second line.
+    static let detail = Font.system(size: 11.5)
+    static let value = Font.system(size: 12.5).monospacedDigit()
+    static let port = Font.system(size: 11, design: .monospaced)
+    static let button = Font.system(size: 12, weight: .semibold).monospacedDigit()
+
+    /// How far into its box a character's ink starts. Type as big as the wordmark and the figure
+    /// moves left by it, so its ink is on the line that small type starts on.
+    static func bearing(_ character: Character, _ font: NSFont) -> CGFloat {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(character), attributes: [.font: font]))
+        return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).minX
+    }
+
+    static let wordmarkBearing: CGFloat = {
+        let serif = NSFont.systemFont(ofSize: 21).fontDescriptor.withDesign(.serif)?.withSymbolicTraits(.italic)
+        return serif.flatMap { NSFont(descriptor: $0, size: 21) }.map { bearing("C", $0) } ?? 0
+    }()
+
+    static func figureBearing(_ figure: String) -> CGFloat {
+        figure.first.map { bearing($0, .monospacedDigitSystemFont(ofSize: 40, weight: .light)) } ?? 0
+    }
 }
 
-extension Text {
-    /// Mono small caps with open tracking, the label style of the Cloud Coffee posters.
-    func smallCaps(_ color: Color) -> some View {
-        font(Typeface.label).tracking(1.15).textCase(.uppercase).foregroundStyle(color)
-    }
+/// The panel's lines, measured from its edge. Everything starts on `inset` or `inset + textInset`
+/// and ends on `inset` from the other side.
+public enum Metrics {
+    public static let panelWidth: CGFloat = 384
+    public static let corner: CGFloat = 18
+    /// The left line, for headings, checkboxes and buttons, and the right line, for sizes and
+    /// buttons: 18 from either edge.
+    static let inset: CGFloat = 18
+    /// How far a row's fill stays from the panel's edge.
+    static let gutter: CGFloat = 8
+    /// A row's checkbox or chevron.
+    static let lead: CGFloat = 14
+    /// From the left line to where names start, past the checkbox or chevron: 40 from the edge.
+    static let textInset: CGFloat = 22
+    /// An app's icon inside an open row.
+    static let icon: CGFloat = 16
+    /// The column sizes end in. What's beside it, a button or a slot for one, ends before it.
+    static let value: CGFloat = 64
+    /// A row's two lines, and the height they give it.
+    static let titleLine: CGFloat = 16
+    static let detailLine: CGFloat = 14
+    static let row: CGFloat = 44
+    static let singleRow: CGFloat = 32
+    /// A group's name over its rows.
+    static let heading: CGFloat = 28
+    /// Something inside an open row.
+    static let item: CGFloat = 28
+    /// Buttons, tabs and the search field, and the same inside a row.
+    static let control: CGFloat = 28
+    static let smallControl: CGFloat = 22
 }
 
 /// How the panel moves, in one place. Whatever moves space around moves on one spring, so
@@ -161,8 +164,8 @@ public enum Motion {
     }
     /// What's under the pointer.
     static let hover = Animation.easeOut(duration: 0.12)
-    /// Numbers and bars following a new sample. The same spring as `layout`, so rows that come
-    /// or go land together with the list's height around them.
+    /// Numbers following a new sample. The same spring as `layout`, so rows that come or go land
+    /// together with the list's height around them.
     public static var data: Animation { layout }
 
     /// What opens under a row: it fades in and settles a few points as the space opens up.
@@ -174,13 +177,13 @@ public enum Motion {
             removal: AnyTransition.opacity.animation(.easeOut(duration: 0.08))
         )
     }
-    /// A tab's content comes in from the side of the tab you picked, and the one it replaces
-    /// fades out first.
+    /// A page takes another's place: it fades in from its side, and the old one goes at once.
+    /// Each starts at its own top, so fading one out would show it jump there first.
     static func page(from edge: HorizontalEdge) -> AnyTransition {
         .asymmetric(
             insertion: (reduced ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .offset(x: edge == .leading ? -14 : 14)))
-                .animation(.easeOut(duration: 0.2).delay(0.05)),
-            removal: AnyTransition.opacity.animation(.easeOut(duration: 0.08))
+                .animation(.easeOut(duration: 0.2)),
+            removal: .identity
         )
     }
     /// A toast rises into the footer, and the footer's buttons fade back when it goes.
@@ -190,12 +193,6 @@ public enum Motion {
             removal: reduced ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .offset(y: -4))
         )
     }
-}
-
-public enum Metrics {
-    public static let panelWidth: CGFloat = 384
-    public static let corner: CGFloat = 18
-    public static let inset: CGFloat = 16
 }
 
 extension Color {

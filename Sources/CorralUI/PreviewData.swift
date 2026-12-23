@@ -37,13 +37,13 @@ public enum PreviewData {
             path: "\(home)/Developer/meadow", name: "meadow", repoName: "meadow", repoPath: "\(home)/Developer/meadow",
             kind: .main, branch: "main",
             groups: [
-                group(.shared, "Postgres", 820 * mb, detail: "postgres · 9 workers", ports: [5432]),
+                group(.shared, "Postgres", 820 * mb, detail: "postgres, 9 workers", ports: [5432]),
                 group(.shared, "Redis", 96 * mb, detail: "redis-server", ports: [6379]),
                 group(.agents, "Plugin settings page", 520 * mb, agent: agent(.claude, "Plugin settings page", desktop, idle: nil)),
                 group(.agents, "Review PR 424: search filters", 610 * mb, agent: agent(.codex, "Review PR 424: search filters", codexApp, idle: 1400, hibernate: false)),
                 group(.agents, "Onboarding email copy", 195 * mb, agent: agent(.claude, "Onboarding email copy", desktop, idle: 7400)),
                 group(.agents, "Audit empty project states", 380 * mb, agent: agent(.opencode, "Audit empty project states", iterm, idle: 120_000)),
-                group(.stacks, "vite dev :5173", 1740 * mb, detail: "node · esbuild", age: 10_800),
+                group(.stacks, "vite dev :5173", 1740 * mb, detail: "node, esbuild", age: 10_800),
             ],
             lastEdited: now.addingTimeInterval(-420)
         )
@@ -52,7 +52,7 @@ public enum PreviewData {
             repoName: "meadow", repoPath: meadow.path, kind: .worktree, branch: "noah/table-color-ui-design", manager: "Claude",
             groups: [
                 group(.agents, "Table color UI/UX design", 240 * mb, agent: agent(.claude, "Table color UI/UX design", desktop, idle: 1560)),
-                group(.stacks, "vite dev :5174", 2610 * mb, detail: "pnpm · node", age: 25_200),
+                group(.stacks, "vite dev :5174", 2610 * mb, detail: "pnpm, node", age: 25_200),
             ],
             lastEdited: now.addingTimeInterval(-25_000)
         )
@@ -71,14 +71,14 @@ public enum PreviewData {
             kind: .worktree, branch: "publish-dialog", manager: "Codex",
             groups: [
                 group(.agents, "Fix flaky publish test", 540 * mb, agent: agent(.codex, "Fix flaky publish test", iterm, idle: 11_000)),
-                group(.stacks, "next dev :3000", 1180 * mb, detail: "node · next-server", age: 18_000),
+                group(.stacks, "next dev :3000", 1180 * mb, detail: "node, next-server", age: 18_000),
             ],
             lastEdited: now.addingTimeInterval(-1440)
         )
         let postHaste = Checkout(
             path: "\(home)/Developer/misc/post-haste", name: "post-haste", repoName: "post-haste", repoPath: "\(home)/Developer/misc/post-haste",
             kind: .main, branch: "main",
-            groups: [group(.leaked, "astro dev :4323", 2380 * mb, detail: "node · esbuild", orphaned: true, age: 950_000)]
+            groups: [group(.leaked, "astro dev :4323", 2380 * mb, detail: "node, esbuild", orphaned: true, age: 950_000)]
         )
         let iframe = Checkout(
             path: "\(home)/Developer/meadow/.claude/worktrees/iframe-block", name: "iframe-block", repoName: "meadow", repoPath: meadow.path,
@@ -111,13 +111,13 @@ public enum PreviewData {
                 group(.shared, "Watchman", 16 * mb, cwd: "/"),
             ],
             elsewhere: [
-                AppUsage(name: "Google Chrome", memory: 9200 * mb, processCount: 38),
-                AppUsage(name: "Claude", memory: 2700 * mb, processCount: 13),
+                AppUsage(name: "Google Chrome", bundleID: "com.google.Chrome", memory: 9200 * mb, processCount: 38),
+                AppUsage(name: "Claude", bundleID: "com.anthropic.claudefordesktop", memory: 2700 * mb, processCount: 13),
                 AppUsage(name: "macOS", memory: 2500 * mb, processCount: 273),
-                AppUsage(name: "ChatGPT", memory: 2000 * mb, processCount: 19),
-                AppUsage(name: "Figma", memory: 1400 * mb, processCount: 6),
-                AppUsage(name: "Slack", memory: 1100 * mb, processCount: 5),
-                AppUsage(name: "Zoom", memory: 690 * mb, processCount: 4),
+                AppUsage(name: "ChatGPT", bundleID: "com.openai.codex", memory: 2000 * mb, processCount: 19),
+                AppUsage(name: "Safari", bundleID: "com.apple.Safari", memory: 1400 * mb, processCount: 6),
+                AppUsage(name: "Mail", bundleID: "com.apple.mail", memory: 1100 * mb, processCount: 5),
+                AppUsage(name: "Zoom", bundleID: "us.zoom.xos", memory: 690 * mb, processCount: 4),
             ],
             system: SystemMemory(physical: 48 * gb, used: 41 * gb, swapUsed: 6 * gb, swapTotal: 8 * gb, pressure: .normal)
         )
@@ -153,15 +153,15 @@ public enum PreviewData {
     /// keeps. Titles are long, short and in more than one script, as people's are.
     public static func disk(now: Date = Date()) -> DiskReport {
         let items = [
-            // Ready: merged, nothing uncommitted but what tools leave behind, and quiet.
+            // Finished: merged, nothing uncommitted but what tools leave behind, and quiet.
             item("edit-reliability", "Claude", title: "Make edits survive a reload", 1.7, of: 5.0, edited: 21, now: now),
             item("admin-dropdown-transition", "Claude", title: "Admin dropdown transition", 0.7, of: 4.4, edited: 16, changes: [".claude/launch.json"], work: 0, now: now),
             item("comments-page-header", "Codex", 0.32, of: 3.8, edited: 23, now: now),
             item("publish-preview", "Codex", repo: "studio", title: "Fix flaky publish test", 1.4, of: 3.1, edited: 4, landing: .landed(into: "origin/main"), now: now),
             item("calendar-polish", "T3 Code", repo: "studio", title: "カレンダーの週表示を直す", 0.2, of: 0.9, edited: 2, now: now),
-            // Review: work main doesn't have, uncommitted files, or edited today.
+            // Unfinished: work main doesn't have, uncommitted files, or edited today.
             item(
-                "sync-blog-demos", "Claude", title: "Sync the blog's interactive demos with the docs site and its search index", 1.6, of: 4.8, edited: 1.8,
+                "sync-blog-demos", "Claude", title: "Sync the blog’s interactive demos with the docs site and its search index", 1.6, of: 4.8, edited: 1.8,
                 landing: .open(commits: 3, base: "main"), changes: ["demos/index.ts", "demos/search.ts"], now: now
             ),
             item("playground-toolbar", "Claude", 1.1, of: 4.3, edited: 7, changes: ["src/playground/Toolbar.tsx", "src/playground/toolbar.css"], now: now),
@@ -178,7 +178,7 @@ public enum PreviewData {
             ),
             item("theme-tokens", "Codex", repo: "studio", 0.5, of: 2.9, edited: 5, landing: .noBase, now: now),
             item("image-toolbar", "Claude", 0.15, of: 0.9, edited: 0.001, landing: .landed(into: "main"), stale: true, now: now),
-            // Keeping.
+            // Can't be moved.
             item("search-rebase", nil, repo: "studio", 0.9, of: 2.6, edited: 1.1, landing: .open(commits: 6, base: "main"), holds: [.busy("rebase")], now: now),
             item("review-pr3582", "Codex", 0.24, of: 3.7, edited: 17, landing: nil, holds: [.unsavedCommits(7)], now: now),
             item("epic-sanderson", "Claude", title: "Trim the changelog", 0.03, of: 0.8, edited: 1.2, holds: [.inUse("zsh")], now: now),
@@ -232,7 +232,7 @@ public enum PreviewData {
 
     /// What a careful look at one of these would find.
     public static func check(_ item: IdleWorktree) -> CleanUpReview.Check {
-        if item.worktree.name == "comments-page-header" { return .stays("zsh is working in it.") }
+        if item.worktree.name == "comments-page-header" { return .stays(Hold.inUse("zsh").reason) }
         var files = (item.git?.changedFiles ?? []).enumerated().map { index, path in
             SavePlan.File(path: path, kind: index % 4 == 3 ? .new : .changed, bytes: UInt64(path.count * 731))
         }

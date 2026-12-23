@@ -1,5 +1,6 @@
 // `corral-preview --bench` times the Disk tab in a real window, off screen: opening it, and what
-// each 2 s sample costs while it's open. Build with --release for numbers that mean something.
+// each 2 s sample costs while it's open. `--bench 100` times only that many worktrees, in under a
+// minute. Build with --release for numbers that mean something.
 import AppKit
 import CorralCore
 import CorralUI
@@ -56,7 +57,8 @@ func runBench() {
     let defaults = UserDefaults(suiteName: suite)!
     // `--bench grow` only keeps sizes changing, and `--bench grow go` rows leaving, to attach a profiler to.
     let growing = CommandLine.arguments.contains("grow")
-    for count in growing ? [100] : [15, 100, 1000] {
+    let asked = CommandLine.arguments.compactMap { Int($0) }
+    for count in growing ? [100] : asked.isEmpty ? [15, 100, 1000] : asked {
         defaults.removePersistentDomain(forName: suite)
         let start = Date()
         let model = PanelModel(settings: CorralSettings(defaults: defaults), now: start)
@@ -104,7 +106,7 @@ func runBench() {
         }
 
         // Nothing but the run loop, then a sample every 2 s, as AppStore publishes them.
-        let samples = 8
+        let samples = asked.isEmpty ? 8 : 4
         var before = cpuTime()
         spin(Double(samples) * 2)
         let idle = cpuTime() - before

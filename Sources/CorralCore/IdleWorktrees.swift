@@ -230,59 +230,40 @@ public enum Hold: Codable, Sendable, Hashable {
         return false
     }
 
-    /// A word or two for the panel's one-line rows: "4 changes", "Rebasing".
-    public var label: String {
-        switch self {
-        case let .changes(count): count == 1 ? "1 change" : "\(count) changes"
-        case let .unsavedCommits(count): count == 1 ? "1 commit off-branch" : "\(count) commits off-branch"
-        case .inUse: "In use"
-        case .hibernated: "Hibernated"
-        case .locked: "Locked"
-        case .submodules: "Submodules"
-        case let .busy(operation):
-            ["rebase": "Rebasing", "merge": "Merging", "cherry-pick": "Cherry-picking", "revert": "Reverting", "bisect": "Bisecting"][operation] ?? "Busy"
-        case .nested: "Nested repo"
-        case .unchecked: "Unchecked"
-        case .unreadable: "Can't read all"
-        case .untrackable: "Other disk"
-        case .tooBigToSave: "Big changes"
-        }
-    }
-
-    /// "4 uncommitted changes", for `corral disk` and tooltips.
+    /// A few words for its row: "7 commits on no branch", "Rebase in progress".
     public var caption: String {
         switch self {
-        case let .changes(count): count == 1 ? "1 uncommitted change" : "\(count) uncommitted changes"
+        case let .changes(count): count == 1 ? "1 uncommitted file" : "\(count) uncommitted files"
         case let .unsavedCommits(count): count == 1 ? "1 commit on no branch" : "\(count) commits on no branch"
         case let .inUse(name): "In use by \(name)"
-        case .hibernated: "Has a hibernated session"
+        case .hibernated: "Has a hibernated agent"
         case .locked: "Locked in git"
         case .submodules: "Has submodules"
         case let .busy(operation): operation.prefix(1).uppercased() + operation.dropFirst() + " in progress"
-        case .nested: "Holds another checkout"
-        case .unchecked: "Git didn't answer"
-        case .unreadable: "Some folders can't be read"
-        case .untrackable: "On a disk Corral can't track"
-        case let .tooBigToSave(bytes): "\(Format.bytes(bytes)) of uncommitted files"
+        case .nested: "Has another repository inside"
+        case .unchecked: "Git didn’t answer"
+        case .unreadable: "Some folders can’t be read"
+        case .untrackable: "On an unsupported disk"
+        case let .tooBigToSave(bytes): "\(Format.size(bytes)) of uncommitted files"
         }
     }
 
-    /// Why that keeps it where it is, for tooltips and toasts.
+    /// Why that keeps it where it is and what to do about it, in a sentence or two.
     public var reason: String {
         switch self {
-        case .changes: "It has changes that aren't committed."
-        case .unsavedCommits: "Its commits aren't on any branch, so they'd be lost. Make a branch for them first."
-        case let .inUse(name): "\(name) is working in it."
-        case .hibernated: "A hibernated session belongs to it. Wake it, or remove it from Hibernated, first."
-        case .locked: "It's locked with git worktree lock."
-        case .submodules: "Its submodules hold history or files that git keeps nowhere else, and they'd go with it."
-        case let .busy(operation): "It's in the middle of a \(operation). Finish or abort it first."
-        case let .nested(path): "It holds another checkout, \(Format.path(path)), which would go with it."
-        case .unchecked: "Git didn't answer, so Corral can't tell whether it holds unsaved work."
-        case .unreadable: "Corral can't read every folder inside it, so it can't tell what else would go with it."
-        case .untrackable: "Its disk doesn't keep file IDs, so Corral couldn't find it in the Trash to put it back."
+        case .changes: "It has uncommitted files."
+        case .unsavedCommits: "Its commits aren’t on any branch. Make a branch for them first."
+        case let .inUse(name): "\(name) is running in it."
+        case .hibernated: "A hibernated agent belongs to it. Wake the agent or remove it from the list first."
+        case .locked: "It’s locked. Run git worktree unlock first."
+        case .submodules: "Its submodules have history or files that git keeps nowhere else."
+        case let .busy(operation): "It’s in the middle of a \(operation). Finish or abort that first."
+        case let .nested(path): "Another repository is inside it, at \(Format.path(path))."
+        case .unchecked: "Git didn’t answer, so Corral can’t tell what’s in it."
+        case .unreadable: "Corral can’t read every folder in it."
+        case .untrackable: "Its disk doesn’t keep file IDs, so Corral couldn’t restore it from the Trash."
         case let .tooBigToSave(bytes):
-            "It has \(Format.bytes(bytes)) of changed and new files. Keeping a copy would take back much of what moving it frees: commit, ignore or delete them first."
+            "It has \(Format.size(bytes)) of uncommitted files, too much to copy. Commit, ignore or delete them first."
         }
     }
 }
@@ -300,6 +281,9 @@ public enum Landing: Codable, Sendable, Hashable {
     /// The repository has no default branch Corral can find to compare it with.
     case noBase
 
+    /// "main", for the remote's copy of it too: it's still main to whoever reads this.
+    public static func short(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
+
     /// Everything committed in it is in the default branch.
     public var isDone: Bool {
         switch self {
@@ -309,16 +293,16 @@ public enum Landing: Codable, Sendable, Hashable {
     }
 }
 
-/// How the Disk tab sorts idle worktrees.
+/// Which part of the Disk tab an idle worktree is in.
 public enum Tier: Int, Codable, Sendable, Comparable, CaseIterable {
-    /// Finished: all its commits are in the default branch, nothing in it is uncommitted but
-    /// files tools leave behind, nobody has touched it for a day, and nothing in it has changed
-    /// since Corral looked.
-    case ready
-    /// Corral can move it and save what's in it, but it may not be finished.
-    case review
+    /// All its commits are in the default branch, nothing in it is uncommitted but files tools
+    /// leave behind, nobody has touched it for a day, and nothing in it has changed since Corral
+    /// looked.
+    case finished
+    /// Corral can move it and save what's in it, but someone may not be done with it.
+    case unfinished
     /// Something keeps it where it is.
-    case keep
+    case blocked
 
     /// How long a worktree goes unedited before it counts as done.
     public static let quiet: TimeInterval = 86_400
@@ -362,11 +346,34 @@ public struct IdleWorktree: Codable, Sendable, Hashable, Identifiable {
     /// When someone last worked in it, as far as its files say.
     public var lastTouched: Date? { [usage?.lastEdited, git?.lastChanged].compactMap { $0 }.max() }
 
+    /// Files in it that aren't committed, not counting ones tools leave behind. 0 when git hasn't
+    /// said.
+    public var uncommitted: Int { git?.work == 0 ? 0 : saves }
+
+    /// What isn't in the main branch yet, or else what keeps it where it is: "3 commits not in
+    /// main", "Rebase in progress". Nil when it's finished, and while Corral is still looking.
+    public func reason(now: Date = Date()) -> String? {
+        if let hold = holds.first(where: { !$0.isSaveable }) { return hold.caption }
+        guard canTrash else { return nil }
+        if isStale { return "Changed recently" }
+        let files = uncommitted == 1 ? "1 uncommitted file" : "\(uncommitted) uncommitted files"
+        switch landing {
+        case let .open(commits, base):
+            let commits = commits == 1 ? "1 commit" : "\(commits) commits"
+            let both = uncommitted == 0 ? commits : commits + " and " + (uncommitted == 1 ? "1 file" : "\(uncommitted) files")
+            return "\(both) not in \(Landing.short(base))"
+        case _ where uncommitted > 0: return files
+        case .noBase: return "No main branch"
+        case nil: return "Not compared with main yet"
+        case .landed, .empty: return tier(now: now) == .finished ? nil : lastTouched.map { "Edited " + Format.ago(now.timeIntervalSince($0)) }
+        }
+    }
+
     public func tier(now: Date = Date()) -> Tier {
-        guard canTrash else { return .keep }
-        guard !isStale, landing?.isDone == true, git?.work == 0 else { return .review }
-        if let touched = lastTouched, now.timeIntervalSince(touched) < Tier.quiet { return .review }
-        return .ready
+        guard canTrash else { return .blocked }
+        guard !isStale, landing?.isDone == true, git?.work == 0 else { return .unfinished }
+        if let touched = lastTouched, now.timeIntervalSince(touched) < Tier.quiet { return .unfinished }
+        return .finished
     }
 }
 
@@ -391,16 +398,13 @@ public struct DiskReport: Codable, Sendable, Hashable {
         self.progress = progress
     }
 
-    /// What they'd all free, held or not: what idle worktrees take.
-    public var freeable: UInt64 { Self.freeable(worktrees) }
+    /// The ones Corral can move to the Trash, saving their changes first.
+    public var movable: [IdleWorktree] { worktrees.filter(\.canTrash) }
+
+    /// What moving them all would free.
+    public var freeable: UInt64 { Self.freeable(movable) }
 
     public static func freeable(_ items: [IdleWorktree]) -> UInt64 { items.reduce(0) { $0 + ($1.usage?.freeable ?? 0) } }
-
-    /// The ones Corral will move to the Trash, saving their changes first.
-    public var safe: [IdleWorktree] { worktrees.filter(\.canTrash) }
-
-    /// The ones Clean Up takes.
-    public func ready(now: Date = Date()) -> [IdleWorktree] { worktrees.filter { $0.tier(now: now) == .ready } }
 }
 
 public enum IdleWorktrees {

@@ -461,7 +461,7 @@ struct WorktreeTrashTests {
         let sandbox = try Sandbox()
         let (item, store) = try setUp(sandbox)
         let result = trash(item, store, sandbox, entries: Self.entries(knowsBranch: false))
-        #expect(result.kept?.reason.hasPrefix("Git couldn't say which branch") == true)
+        #expect(result.kept?.reason.hasPrefix("Git couldn’t say which branch") == true)
         #expect(FileManager.default.fileExists(atPath: item.worktree.path))
         #expect(store.trashed.isEmpty)
     }
@@ -514,7 +514,7 @@ struct WorktreeTrashTests {
         defer { chmod(sandbox.root + "/Locked", 0o755) }
         let result = trash(item, store, sandbox)
         #expect(result.trashed == nil)
-        #expect(result.kept?.reason.hasPrefix("Corral couldn't write down") == true)
+        #expect(result.kept?.reason.hasPrefix("Corral couldn’t write down") == true)
         #expect(saved(store).isEmpty)
         #expect(FileManager.default.fileExists(atPath: item.worktree.path + "/src/index.ts"))
         #expect(WorktreeCatalog.adminDir(ofGitFile: item.worktree.path + "/" + Sandbox.dotGit) == item.worktree.adminDir)

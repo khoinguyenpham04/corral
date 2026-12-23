@@ -18,14 +18,6 @@ public enum PanelKey: Sendable {
     case up, down, left, right, space, enter, tab, backTab, escape, find, delete
 }
 
-/// What a row's button does.
-public enum RowButton: Sendable {
-    /// Straight to the Trash, in two clicks: there's nothing in it to go over.
-    case trash
-    /// It has uncommitted files, so one click opens the review, which asks.
-    case review
-}
-
 // MARK: Measuring
 
 extension PanelModel {
@@ -35,7 +27,7 @@ extension PanelModel {
     public func measured(_ report: DiskReport?) {
         guard report != disk else { return }
         var places: [String: DiskList.SectionID] = [:]
-        for section in [list.ready, list.review, list.keep] {
+        for section in [list.finished, list.unfinished, list.blocked] {
             let id = section.first.map { DiskList.section(of: $0, now: now) }
             for item in section { places[item.id] = id }
         }
@@ -47,16 +39,17 @@ extension PanelModel {
         } else {
             withAnimation(Motion.data) { disk = report }
         }
+        if report != nil, settings.hasLongList != isLong { settings.hasLongList = isLong }
     }
 }
 
 // MARK: Choosing
 
 extension PanelModel {
-    static let rowPrefix = "trash:"
+    static let copyPrefix = "copy:"
 
     public func tier(of section: DiskList.SectionID) -> Tier? {
-        if case let .tier(tier) = section, tier != .keep { tier } else { nil }
+        if case let .tier(tier) = section, tier != .blocked { tier } else { nil }
     }
 
     /// Whether a section's worktrees have checkboxes.
@@ -71,55 +64,42 @@ extension PanelModel {
         disarm()
         var choices = settings.diskChoices
         for item in items where !trashing.contains(item.id) {
-            // Checked is what a Ready one is anyway. Written down, it would stay checked with new work in it.
-            choices[item.id] = checked && item.tier(now: now) == .ready ? nil : DiskChoice(checked, item)
+            // Checked is what a finished one is anyway. Written down, it would stay checked with new work in it.
+            choices[item.id] = checked && item.tier(now: now) == .finished ? nil : DiskChoice(checked, item)
         }
         if choices != settings.diskChoices { settings.diskChoices = choices }
     }
 
-    func checkState(_ items: [IdleWorktree], in section: DiskList.SectionID) -> CheckState {
+    /// Whether everything in a section is checked, for what its heading offers.
+    public func allChecked(_ section: DiskList.Section) -> Bool {
         let choices = settings.diskChoices
-        let tier = tier(of: section) ?? .keep
-        return CheckState.of(items.filter { !trashing.contains($0.id) }) { DiskChoices.isChecked($0, tier: tier, choices: choices) }
+        let tier = tier(of: section.id) ?? .blocked
+        return section.items.allSatisfy { trashing.contains($0.id) || DiskChoices.isChecked($0, tier: tier, choices: choices) }
     }
+
+    /// Checks everything in a section, or unchecks it when all of it is checked already.
+    public func toggleAll(_ section: DiskList.Section) { setChecked(section.items, !allChecked(section)) }
 
     /// What Review opens with: every checked worktree, whatever the search is showing, minus
     /// any already on their way.
     public var checked: [IdleWorktree] {
         guard canAct else { return [] }
         let choices = settings.diskChoices
-        return list.ready.filter { DiskChoices.isChecked($0, tier: .ready, choices: choices) && !trashing.contains($0.id) }
-            + list.review.filter { DiskChoices.isChecked($0, tier: .review, choices: choices) && !trashing.contains($0.id) }
+        return list.finished.filter { DiskChoices.isChecked($0, tier: .finished, choices: choices) && !trashing.contains($0.id) }
+            + list.unfinished.filter { DiskChoices.isChecked($0, tier: .unfinished, choices: choices) && !trashing.contains($0.id) }
     }
 
-    /// Whether the search field and sort menu are worth their line.
-    public var showsTools: Bool { review == nil && (list.total > 8 || searching || !query.isEmpty) }
+    private var isLong: Bool { list.total > 8 }
 
-    // MARK: One row's button
+    /// Whether the search field and sort menu are worth their line. While the list loads, they
+    /// keep the place they had last time.
+    public var showsTools: Bool { review == nil && ((disk == nil ? settings.hasLongList : isLong) || searching || !query.isEmpty) }
 
-    static func armID(_ item: IdleWorktree) -> String { rowPrefix + item.id }
-    static func armID(_ copy: SavedCopy) -> String { rowPrefix + copy.id.uuidString }
-
-    /// Known before anything is clicked, so a row that needs going over says "Review" up front.
-    public func button(for item: IdleWorktree) -> RowButton? {
-        guard canAct, item.canTrash, !trashing.contains(item.id) else { return nil }
-        return DiskText.uncommitted(item) > 0 || item.isStale ? .review : .trash
-    }
-
-    public func pressButton(of item: IdleWorktree) {
-        switch button(for: item) {
-        case .review: actions.review([item])
-        case .trash where armed == Self.armID(item):
-            disarm()
-            actions.trash(item)
-        case .trash: arm(Self.armID(item))
-        case nil: break
-        }
-    }
+    static func armID(_ copy: SavedCopy) -> String { copyPrefix + copy.id.uuidString }
 
     /// Deletes a saved copy in two steps: the menu's item, or the Delete key, asks on the row,
     /// and a click there answers. Not while the worktree is in the Trash, where the copy is what
-    /// putting it back checks against.
+    /// restoring it checks against.
     public func pressDelete(_ copy: SavedCopy) {
         guard canAct, !copy.isInTrash, !restoring.contains(copy.id) else { return }
         if armed == Self.armID(copy) {
@@ -132,6 +112,9 @@ extension PanelModel {
     }
 
     // MARK: Reviewing
+
+    /// "Review", with everything that's checked, in the list's order.
+    func pressReview() { actions.review(DiskList.sorted(checked, by: settings.diskSort)) }
 
     /// "Move to Trash" on the review page. A click that comes too soon, or before every
     /// worktree has been looked at, does nothing.
@@ -149,7 +132,6 @@ extension PanelModel {
         withAnimation(Motion.layout) { self.review = review }
         if stop != nil { stop = .list }
         cursor = review.rows.first?.id
-        onButton = false
     }
 
     public func closeReview() {
@@ -198,7 +180,6 @@ extension PanelModel {
 
     /// One is done: its row leaves, or stays and says why.
     public func finishMoving(_ id: String, kept: String?) {
-        // One moved from its own row's button isn't on the page, whatever page is open.
         guard cleaning != nil, review?.rows.contains(where: { $0.id == id }) == true else { return }
         withAnimation(Motion.layout) {
             review?.moving = nil
@@ -297,7 +278,6 @@ extension PanelModel {
         let stops = self.stops
         guard !stops.isEmpty else { return true }
         let index = stop.flatMap { stops.firstIndex(of: $0) }.map { ($0 + step + stops.count) % stops.count } ?? (step > 0 ? 0 : stops.count - 1)
-        onButton = false
         stop = stops[index]
         if stop == .list, cursor.map({ !cursorIDs.contains($0) }) ?? true { cursor = cursorIDs.first }
         return true
@@ -306,7 +286,6 @@ extension PanelModel {
     private func moveCursor(_ step: Int) {
         let ids = cursorIDs
         guard !ids.isEmpty else { return }
-        onButton = false
         let at = cursor.flatMap { id in ids.firstIndex(of: id) }
         cursor = if stop == .list, let at { ids[min(max(at + step, 0), ids.count - 1)] } else { ids[at ?? 0] }
         stop = .list
@@ -323,7 +302,6 @@ extension PanelModel {
     /// The pointer took over: the keyboard's ring goes, except from the field being typed in.
     public func pointerUsed() {
         if stop != nil, stop != .search { stop = nil }
-        onButton = false
     }
 
     private func act(_ key: PanelKey, at stop: DiskStop) -> Bool {
@@ -349,37 +327,29 @@ extension PanelModel {
         } else if review != nil {
             confirmReview()
         } else if !checked.isEmpty {
-            actions.review(checked)
+            pressReview()
         }
     }
 
     private func actInList(_ key: PanelKey) -> Bool {
         guard let entry = list.entries.first(where: { $0.id == cursor }) else { return false }
+        let pressed = key == .space || key == .enter
         switch entry {
+        case let .section(section) where section.id.folds:
+            guard pressed || (key == .right && !section.isOpen) || (key == .left && section.isOpen) else { return false }
+            withAnimation(Motion.layout) { toggleSection(section.id) }
         case let .section(section):
-            switch key {
-            case .space where isCheckable(section.id): toggleAll(section.items, in: section.id)
-            case .space, .enter: withAnimation(Motion.layout) { toggleSection(section.id) }
-            case .right where !section.isOpen, .left where section.isOpen: withAnimation(Motion.layout) { toggleSection(section.id) }
-            default: return false
-            }
-        case let .repository(repository):
-            guard key == .space || key == .enter, isCheckable(repository.section) else { return false }
-            toggleAll(repository.items, in: repository.section)
-        case let .row(item, section, _):
-            switch key {
-            case .right: onButton = button(for: item) != nil
-            case .left: onButton = false
-            case .space, .enter:
-                if onButton { pressButton(of: item) } else if isCheckable(section) { setChecked([item], !isChecked(item, in: section)) }
-            default: return false
-            }
+            guard pressed, isCheckable(section.id) else { return false }
+            toggleAll(section)
+        case let .row(item, section, _, _):
+            guard pressed, isCheckable(section) else { return false }
+            setChecked([item], !isChecked(item, in: section))
         case let .copy(copy):
-            switch key {
-            case .space, .enter: if canAct, !restoring.contains(copy.id) { actions.restore(copy) }
-            case .delete: pressDelete(copy)
-            default: return false
-            }
+            guard canAct, pressed || key == .delete else { return false }
+            if key == .delete { pressDelete(copy) } else if !restoring.contains(copy.id) { actions.restore(copy) }
+        case let .more(section, _, _):
+            guard pressed else { return false }
+            withAnimation(Motion.layout) { toggleCap(section.name) }
         }
         return true
     }
@@ -394,10 +364,5 @@ extension PanelModel {
         default: return false
         }
         return true
-    }
-
-    /// Checks everything, or unchecks it when all of it is checked already.
-    func toggleAll(_ items: [IdleWorktree], in section: DiskList.SectionID) {
-        setChecked(items, checkState(items, in: section) != .on)
     }
 }

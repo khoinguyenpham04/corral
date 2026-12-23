@@ -169,7 +169,7 @@ struct UpdateCheckTests {
         let url = UpdateCheck.feedback
         #expect(url.absoluteString.hasPrefix(UpdateCheck.project + "/issues/new?"))
         let description = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "body" }?.value)
-        #expect(description.contains("Corral \(UpdateCheck.currentVersion) · macOS "))
+        #expect(description.contains("Corral \(UpdateCheck.currentVersion)\nmacOS "))
     }
 
     @Test func readsVersionTags() {

@@ -327,10 +327,10 @@ struct IdleReportTests {
         #expect(holds["nested"] == [.nested("/w/nested/scratch/other")])
         #expect(holds["unanswered"] == [.unchecked])
         #expect(holds["unmeasured"] == [])
-        #expect(report.safe.map(\.worktree.name) == ["clean", "changed", "fresh"])
+        #expect(report.movable.map(\.worktree.name) == ["clean", "changed", "fresh"])
         #expect(report.worktrees.first { $0.worktree.name == "changed" }?.saves == 3)
-        // Everything idle and measured counts toward the total, held or not.
-        #expect(report.freeable == 5020 << 20)
+        // Only those count toward what can be freed.
+        #expect(report.freeable == 1800 << 20)
     }
 
     /// A worktree with more changed and new files than Corral will copy stays, while one with a
@@ -363,23 +363,23 @@ struct IdleReportTests {
                 worktree: worktree("w"), usage: entry.usage, git: entry.git, landing: landing, holds: changes > 0 ? [.changes(changes)] : [], isStale: stale
             ).tier(now: Self.now)
         }
-        #expect(item(.landed(into: "main")) == .ready)
-        #expect(item(.empty(base: "main")) == .ready)
+        #expect(item(.landed(into: "main")) == .finished)
+        #expect(item(.empty(base: "main")) == .finished)
         // Only .claude/launch.json and the like.
-        #expect(item(.landed(into: "main"), changes: 1, work: 0) == .ready)
+        #expect(item(.landed(into: "main"), changes: 1, work: 0) == .finished)
         // All its work uncommitted, on a branch nothing was ever committed to.
-        #expect(item(.empty(base: "main"), changes: 40, work: 40) == .review)
-        #expect(item(.landed(into: "main"), changes: 2, work: 1) == .review)
-        #expect(item(.open(commits: 1, base: "main")) == .review)
-        #expect(item(.noBase) == .review)
-        #expect(item(nil) == .review)
+        #expect(item(.empty(base: "main"), changes: 40, work: 40) == .unfinished)
+        #expect(item(.landed(into: "main"), changes: 2, work: 1) == .unfinished)
+        #expect(item(.open(commits: 1, base: "main")) == .unfinished)
+        #expect(item(.noBase) == .unfinished)
+        #expect(item(nil) == .unfinished)
         // Measured by an older Corral, which didn't tell work from leftovers.
-        #expect(item(.landed(into: "main"), work: nil) == .review)
+        #expect(item(.landed(into: "main"), work: nil) == .unfinished)
         // Touched in the last day, even in a folder that doesn't count as an edit.
-        #expect(item(.landed(into: "main"), edited: -3600) == .review)
-        #expect(item(.landed(into: "main"), changes: 1, work: 0, changed: -3600) == .review)
+        #expect(item(.landed(into: "main"), edited: -3600) == .unfinished)
+        #expect(item(.landed(into: "main"), changes: 1, work: 0, changed: -3600) == .unfinished)
         // Changed since Corral looked inside.
-        #expect(item(.landed(into: "main"), stale: true) == .review)
+        #expect(item(.landed(into: "main"), stale: true) == .unfinished)
     }
 
     /// Corral's own git commands, and what they start, work inside the worktrees they check.

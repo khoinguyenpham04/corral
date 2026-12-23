@@ -8,11 +8,8 @@ public struct PanelActions {
     public var hibernate: @MainActor ([ProcessGroup]) -> Void = { _ in }
     /// Stops groups the user already confirmed in place, with a two-click Stop button.
     public var stop: @MainActor ([ProcessGroup]) -> Void = { _ in }
-    /// Asks in a dialog first; `scope` names what's stopping ("everything in meadow").
-    public var confirmStop: @MainActor (_ scope: String, _ groups: [ProcessGroup]) -> Void = { _, _ in }
     public var open: @MainActor (String) -> Void = { _ in }
     public var setOpenAtLogin: @MainActor (Bool) -> Void = { _ in }
-    public var installCommandLineTool: @MainActor () -> Void = {}
     public var checkForUpdates: @MainActor () -> Void = {}
     public var sendFeedback: @MainActor () -> Void = {}
     /// A toast's Undo, from its button or ⌘Z.
@@ -20,10 +17,6 @@ public struct PanelActions {
     public var installUpdate: @MainActor (UpdateCheck.Release) -> Void = { _ in }
     public var wake: @MainActor ([HibernationRecord]) -> Void = { _ in }
     public var forget: @MainActor ([HibernationRecord]) -> Void = { _ in }
-    /// Moves one idle worktree to the Trash, confirmed in place with a two-click button. If
-    /// a look inside finds anything uncommitted, or anything that wouldn't be saved, it opens
-    /// the review instead.
-    public var trash: @MainActor (IdleWorktree) -> Void = { _ in }
     /// Opens the review before a clean-up with these worktrees, and starts checking each.
     public var review: @MainActor ([IdleWorktree]) -> Void = { _ in }
     public var cancelReview: @MainActor () -> Void = {}
@@ -55,16 +48,15 @@ public struct Toast: Identifiable, Equatable, Sendable {
 
     public let id = UUID()
     public var message: String
-    /// A second, quieter line, such as which sessions an action touched.
+    /// A second line, for when something didn't go as asked.
     public var detail: String?
+    /// What its Undo does, if it has one.
     public var action: Action?
-    public var actionTitle: String?
 
-    public init(message: String, detail: String? = nil, action: Action? = nil, actionTitle: String? = nil) {
+    public init(message: String, detail: String? = nil, action: Action? = nil) {
         self.message = message
         self.detail = detail
         self.action = action
-        self.actionTitle = actionTitle
     }
 }
 
@@ -75,29 +67,30 @@ public enum PanelTab: String, Sendable {
 
 @MainActor @Observable
 public final class PanelModel {
-    public var snapshot: Snapshot
-    public var tab: PanelTab = .memory
+    public var snapshot: Snapshot { didSet { Icons.prepare(for: snapshot) } }
+    public var tab: PanelTab { didSet { if tab != oldValue { settings.tab = tab } } }
     public var hibernated: [HibernationRecord]
     public var expanded: Set<String> = []
-    public var showsSmaller = false
+    /// The lists someone asked to see all of.
+    public var uncapped: Set<String> = [] { didSet { layOut(moving: true) } }
     public var toast: Toast?
     /// The pointer is on the footer, so the toast there stays until it leaves.
     public var holdsToast = false
-    /// A one-line heads-up above the list, e.g. that the menu bar icon is hidden.
-    public var notice: String?
+    /// The menu bar has no room for Corral's icon, and nobody has put the notice about it away.
+    public var hidesIcon = false
     /// Tallest the list may grow before it scrolls; the app sets it from the screen.
     public var maxListHeight: CGFloat = 560
     /// Previews render without a ScrollView, which ImageRenderer can't draw.
     public var scrolls = true
-    /// Bumped each time the panel opens, to replay the header's entrance.
+    /// Bumped each time the panel opens.
     public var openCount = 0
     /// The Stop button waiting for its second click. Only one is armed at a time.
     public private(set) var armed: String? {
         didSet { if armed == nil, isBehind { layOut() } }
     }
     @ObservationIgnored private var disarming: Task<Void, Never>?
-    /// The card that explains the panel, shown until it's dismissed.
-    public var showsWelcome = false
+    /// Corral doesn't open at login, and nobody has said no to that yet.
+    public var offersLogin = false
     /// Groups being stopped or hibernated right now. Their rows say so and offer nothing to click.
     public var stopping: Set<String> = []
     /// What Corral stopped, hibernated and woke, newest first.
@@ -120,8 +113,8 @@ public final class PanelModel {
     }
     /// The search field is showing though the list is short, because someone asked with ⌘F.
     public var searching = false
-    /// Disk sections folded down to their header.
-    public var folded: Set<DiskList.SectionID> = [.tier(.keep), .pending, .recent] { didSet { layOut(moving: true) } }
+    /// Disk sections folded down to their name.
+    public var folded: Set<DiskList.SectionID> = [.tier(.blocked), .recent] { didSet { layOut(moving: true) } }
     /// The same while searching, when every section starts open.
     @ObservationIgnored private var foldedInSearch: Set<DiskList.SectionID> = []
     /// The pointer is on the list, so rows keep their places while new measurements come in.
@@ -152,23 +145,18 @@ public final class PanelModel {
     public internal(set) var cursor: String?
     /// A menu the keyboard asked for, open until it's been shown.
     var opensMenu: DiskStop?
-    /// It's on that row's button rather than the row.
-    public internal(set) var onButton = false
     /// Whether the header's figure rolls to its next value. Drawing the roll takes the processor
     /// longer than all the rest of the panel, so on the Disk tab it's for what someone did,
     /// switching tabs or cleaning up, and not for every size that comes in.
     public private(set) var rollsFigure = true
     /// Free space on the home disk, for the heads-up when it's nearly full.
     public var volume: VolumeSpace?
-    /// "Later" on that heads-up hides it until then.
+    /// Someone put that heads-up away until then.
     public var diskNudgeHiddenUntil: Date?
     /// A newer release, once the daily check finds one.
     public var update: UpdateCheck.Release?
     /// The installer is running; Corral is about to quit and reopen.
     public var installing = false
-    /// For the welcome card's setup buttons.
-    public var opensAtLogin = false
-    public var commandLineToolPath: String?
     public var now: Date {
         didSet {
             let current = Self.minute(now)
@@ -188,6 +176,7 @@ public final class PanelModel {
         self.hibernated = hibernated
         self.settings = settings
         self.now = now
+        tab = settings.tab
         minute = Self.minute(now)
     }
 
@@ -211,7 +200,7 @@ public final class PanelModel {
         let policy = StopPolicy.of(group)
         if policy == .hibernate, let agent = group.agent, agent.host.bundleID == "com.anthropic.claudefordesktop",
            !settings.hibernateDesktopSessions {
-            return .managed(.init(caption: agent.host.name, reason: "Hibernating Claude Desktop sessions is off in Corral's settings."))
+            return .managed(.init(reason: "Hibernating Claude Desktop sessions is off in Corral’s settings."))
         }
         return policy
     }
@@ -221,26 +210,31 @@ public final class PanelModel {
         policy(for: group) == .hibernate && group.agent?.state != .working && !stopping.contains(group.id)
     }
 
-    public func isIdle(_ group: ProcessGroup) -> Bool {
-        (group.agent?.idleFor(now: now) ?? 0) >= idleThreshold
-    }
+    public func isIdle(_ group: ProcessGroup) -> Bool { group.agent?.isIdle(for: idleThreshold, now: now) == true }
 
     /// Agents the footer's Hibernate button will stop.
     public var idleAgents: [ProcessGroup] { idleAgents(in: snapshot) }
 
     public func idleAgents(in snapshot: Snapshot, now: Date = Date()) -> [ProcessGroup] {
-        snapshot.agents.filter { canHibernate($0) && ($0.agent?.idleFor(now: now) ?? 0) >= idleThreshold }
+        snapshot.agents.filter { canHibernate($0) && $0.agent?.isIdle(for: idleThreshold, now: now) == true }
     }
 
     public func idleAgents(in checkout: Checkout) -> [ProcessGroup] {
         checkout.agents.filter { canHibernate($0) && isIdle($0) }
     }
 
-    /// A checkout's servers, when leaked ones are all that run in it: stopping them all is safe.
+    /// A checkout's leaked servers when nothing else runs in it, minus any the user chose to keep.
     public func leakedOnly(_ checkout: Checkout) -> [ProcessGroup] {
-        let leaked = checkout.groups.filter { $0.bucket == .leaked }
-        return !leaked.isEmpty && leaked.count == checkout.groups.count ? leaked : []
+        guard checkout.groups.allSatisfy({ $0.bucket == .leaked }) else { return [] }
+        return checkout.groups.filter { !settings.keptServers.contains($0.id) }
     }
+
+    enum Page {
+        case memory, disk, review
+    }
+
+    /// What the list's place shows.
+    var page: Page { tab == .memory ? .memory : review == nil ? .disk : .review }
 
     /// Switches tabs on the panel's spring, from the tabs or ⌘1 and ⌘2.
     public func select(_ tab: PanelTab) {
@@ -284,14 +278,14 @@ public final class PanelModel {
     /// button waits for its second click, and catches up after; `moving` is for changes someone
     /// just asked for, which always go through.
     private func layOut(moving: Bool = false) {
-        guard moving || armed?.hasPrefix(Self.rowPrefix) != true else {
+        guard moving || armed?.hasPrefix(Self.copyPrefix) != true else {
             isBehind = true
             return
         }
         isBehind = false
         let next = DiskList(
             disk, copies: savedCopies, now: now, sort: settings.diskSort, query: query,
-            folded: query.isEmpty ? folded : foldedInSearch, keeping: pointsAtList && !moving ? list : nil
+            folded: query.isEmpty ? folded : foldedInSearch, uncapped: uncapped, keeping: pointsAtList && !moving ? list : nil
         )
         guard next != list else { return }
         let rolls = tab == .memory || cleaning != nil || !trashing.isEmpty
@@ -305,7 +299,7 @@ public final class PanelModel {
         layOut(moving: true)
     }
 
-    /// Folds a section down to its header, or opens it.
+    /// Folds a section down to its name, or opens it.
     public func toggleSection(_ id: DiskList.SectionID) {
         disarm()
         if query.isEmpty {
@@ -316,20 +310,43 @@ public final class PanelModel {
         }
     }
 
-    public func toggle(_ id: String) {
-        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+    public func toggle(_ id: String) { expanded.formSymmetricDifference([id]) }
+
+    // MARK: Long lists
+
+    static let worktrees = "worktrees"
+
+    /// Shows all of a list that was cut short, or cuts it short again.
+    public func toggleCap(_ id: String) { uncapped.formSymmetricDifference([id]) }
+
+    /// How many of `count` a list shows before someone asks for the rest. One more than fits
+    /// takes no more room than the line that would stand for it.
+    nonisolated static func shown(_ count: Int, of limit: Int) -> Int { count <= limit + 1 ? count : limit }
+
+    // MARK: Notices
+
+    public func dismissLogin() {
+        UserDefaults.standard.set(true, forKey: "welcomeDismissed")
+        offersLogin = false
     }
 
-    /// What the heads-up above the list says: the disk is nearly full, and cleaning up the idle
-    /// worktrees on it that Corral can move could free at least a gigabyte. Quiet on the Disk tab or after Later.
-    public var diskNudge: (volume: VolumeSpace, freeable: UInt64)? {
+    func hideNudge() {
+        let until = now.addingTimeInterval(86_400)
+        UserDefaults.standard.set(until, forKey: "diskNudgeHiddenUntil")
+        diskNudgeHiddenUntil = until
+    }
+
+    /// What the heads-up above the list says: the disk is nearly full, and moving the idle
+    /// worktrees on it to the Trash could free at least a gigabyte. Not on the Disk tab, or for a
+    /// day after someone puts it away.
+    public var diskNudge: UInt64? {
         guard let volume, volume.isLow, let disk, tab != .disk else { return nil }
         if let until = diskNudgeHiddenUntil, until > now { return nil }
         let freeable = DiskReport.freeable(disk.worktrees.filter { $0.canTrash && $0.usage?.device == volume.device })
-        return freeable >= 1 << 30 ? (volume, freeable) : nil
+        return freeable >= 1 << 30 ? freeable : nil
     }
 
-    /// The checkouts that get their own row; the rest fold into "N smaller checkouts".
+    /// The worktrees that get their own row, and the smaller ones behind "Show more".
     public var layout: (primary: [Checkout], smaller: [Checkout]) {
         let all = snapshot.checkouts
         let floor = max(UInt64(300) << 20, snapshot.checkoutMemory / 50)
@@ -339,7 +356,7 @@ public final class PanelModel {
             let working = checkout.agents.contains { $0.agent?.state == .working }
             // An open row stays in view when the smaller ones fold away. While they show, rows
             // keep their places, so opening one doesn't move it.
-            if primary.count < 8, checkout.memory >= floor || working || (expanded.contains(checkout.id) && !showsSmaller) {
+            if primary.count < 8, checkout.memory >= floor || working || (expanded.contains(checkout.id) && !uncapped.contains(Self.worktrees)) {
                 primary.append(checkout)
             } else {
                 smaller.append(checkout)

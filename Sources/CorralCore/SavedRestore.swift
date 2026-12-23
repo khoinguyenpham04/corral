@@ -21,13 +21,13 @@ struct SavedRestore {
             WorktreeTrash.settle(store: store, entries: entries)
             if let record = record(of: copy) {
                 switch WorktreeTrash.place(of: record) {
-                case .trash: return .failed("It's still in the Trash. Put it back from there, with everything in it.")
-                case .gone: return failed("Git couldn't say whether its old entry holds work found nowhere else, so try again in a while.")
-                default: return failed("Corral can't tell whether it's still in the Trash. If it was on another disk, connect that disk.")
+                case .trash: return .failed("It’s still in the Trash. Put it back from there, with everything in it.")
+                case .gone: return failed("Git couldn’t say whether its old entry holds work found nowhere else, so try again in a while.")
+                default: return failed("Corral can’t tell whether it’s still in the Trash. If it was on another disk, connect that disk.")
                 }
             }
             guard let manifest = copies.manifest(copy.folder), manifest.copy.id == copy.id, let kept = copies.location(copy.folder) else {
-                return .failed(Found.at(copy.path) == .folder ? "It's back where it was already." : "Its copy is no longer in Corral's Saved folder.")
+                return .failed(Found.at(copy.path) == .folder ? "It’s back where it was already." : "Its copy is no longer in Corral’s Saved folder.")
             }
             guard !manifest.isIndexUnreadable else { return failed("A newer Corral made this copy. Update Corral, then restore it.") }
             let result = make(manifest, from: kept)
@@ -60,7 +60,7 @@ struct SavedRestore {
                 : "Something else is at \(Format.path(copy.path)) now.")
         }
         guard let common = WorktreeCatalog.commonDir(forRepo: copy.repoPath), let git = Subprocess.git else {
-            return failed("Its repository isn't at \(Format.path(copy.repoPath)) any more.")
+            return failed("Its repository isn’t at \(Format.path(copy.repoPath)) any more.")
         }
         guard WorktreeGit.isCommitID(copy.commit), Subprocess.run(git, ["-C", copy.repoPath, "cat-file", "-e", copy.commit + "^{commit}"], timeout: 30) != nil else {
             return failed("Its commit, \(copy.commit.prefix(8)), is no longer in \(copy.repoName).")
@@ -69,7 +69,7 @@ struct SavedRestore {
 
         let (branch, reason) = branch(for: copy)
         guard let folders = FileCopy.makeFolders(to: Paths.parent(copy.path)) else {
-            return failed("Corral couldn't make the folder it was in, \(Format.path(Paths.parent(copy.path))).")
+            return failed("Corral couldn’t make the folder it was in, \(Format.path(Paths.parent(copy.path))).")
         }
         let mark = Self.making + UUID().uuidString
         // Only what this made: the entry with its mark, and the folder that names it.
@@ -91,7 +91,7 @@ struct SavedRestore {
             if branch != nil { undo() }
             guard FileCopy.makeFolders(to: Paths.parent(copy.path)) != nil, add(copy, on: nil, mark, git) else {
                 undo()
-                return failed("Git couldn't check it out again.")
+                return failed("Git couldn’t check it out again.")
             }
             if copy.branch != nil { outcome = .offBranch(reason ?? .unknown) }
         }
@@ -105,7 +105,7 @@ struct SavedRestore {
         }
         guard stage(manifest.index, in: copy.path, from: kept, git) else {
             undo()
-            return failed("Git couldn't stage what was staged in it.")
+            return failed("Git couldn’t stage what was staged in it.")
         }
         unlink(admin + "/locked")
         return outcome
@@ -171,7 +171,7 @@ struct SavedRestore {
                 away = "\(copy.path) (kept by Corral, \(name.suffix(8)))"
             }
             guard FileCopy.replace(admin + "/gitdir", with: away + "/.git\n") else {
-                return "Corral couldn't set aside git's old entry for it."
+                return "Corral couldn’t set aside git’s old entry for it."
             }
         }
         return nil
@@ -189,7 +189,7 @@ struct SavedRestore {
         for path in copy.plan.deleted {
             // Behind a symlink is somewhere else, and what's there isn't the worktree's.
             guard FileCopy.folders(above: path).allSatisfy({ Found.at(root + "/" + $0) == .folder }) else { continue }
-            guard clear(root + "/" + path) else { return "Corral couldn't delete \(path) in it again." }
+            guard clear(root + "/" + path) else { return "Corral couldn’t delete \(path) in it again." }
             // The folders it leaves empty go too, as git would have it.
             for folder in FileCopy.folders(above: path).reversed() {
                 guard rmdir(root + "/" + folder) == 0 else { break }
@@ -200,7 +200,7 @@ struct SavedRestore {
             guard Found.at(source).stamp != nil else { return "\(file.path) is missing from the copy." }
             guard FileCopy.makeFolders(for: file.path, under: root, like: kept + "/files"), clear(root + "/" + file.path),
                   FileCopy.copy(source, to: root + "/" + file.path)
-            else { return "Corral couldn't put \(file.path) back." }
+            else { return "Corral couldn’t put \(file.path) back." }
         }
         // Copied by a last look that was cut short before it could list them.
         let listed = Set(copy.plan.files.map(\.path))

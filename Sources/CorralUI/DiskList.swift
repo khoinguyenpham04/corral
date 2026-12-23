@@ -1,36 +1,27 @@
 import CorralCore
 import Foundation
 
-/// How the Disk tab orders its worktrees. Rows group by repository in all but `name`, where the
-/// alphabet runs across repositories.
+/// How the Disk tab orders its worktrees: the biggest first, the ones nobody has edited for
+/// longest first, by repository and then size, or by name.
 public enum DiskSort: String, CaseIterable, Sendable {
     case size, touched, repository, name
 
     public var label: String {
         switch self {
-        case .size: "Biggest first"
-        case .touched: "Oldest first"
+        case .size: "By size"
+        case .touched: "By last edit"
         case .repository: "By repository"
         case .name: "By name"
         }
     }
-
-    public var help: String {
-        switch self {
-        case .size: "The biggest repository first, and the biggest worktree first in each"
-        case .touched: "The ones nobody has touched for longest first"
-        case .repository: "Repositories from A to Z, the biggest worktree first in each"
-        case .name: "From A to Z, across repositories"
-        }
-    }
 }
 
-/// What someone decided about a worktree. Without a choice, one is checked while it's Ready and
-/// unchecked while it's in Review.
+/// What someone decided about a worktree. Without a choice, one is checked while it's finished
+/// and unchecked while it isn't.
 public enum DiskChoice: Sendable, Equatable {
     /// Unchecked. It stays that way whatever happens to it, until it's checked again.
     case keep
-    /// Checked while it was in Review, with what was in it then. Once that's different, nobody
+    /// Checked while it was unfinished, with what was in it then. Once that's different, nobody
     /// has said yes to it.
     case go(String)
 
@@ -55,9 +46,9 @@ public enum DiskChoice: Sendable, Equatable {
 public enum DiskChoices {
     public static func isChecked(_ item: IdleWorktree, tier: Tier, choices: [String: DiskChoice]) -> Bool {
         switch (tier, choices[item.id]) {
-        case (.keep, _), (_, .keep): false
-        case (.ready, _): true
-        case (.review, let choice): choice == .go(DiskChoice.state(of: item))
+        case (.blocked, _), (_, .keep): false
+        case (.finished, _): true
+        case (.unfinished, let choice): choice == .go(DiskChoice.state(of: item))
         }
     }
 
@@ -75,32 +66,30 @@ public enum DiskChoices {
     }
 }
 
-/// A checkbox over several worktrees: on, off, or some of each.
-public enum CheckState: Sendable {
-    case on, off, mixed
-
-    public static func of<Item>(_ items: [Item], isChecked: (Item) -> Bool) -> CheckState {
-        var on = false
-        var off = false
-        for item in items {
-            if isChecked(item) { on = true } else { off = true }
-            if on, off { return .mixed }
-        }
-        return on ? .on : .off
-    }
-}
-
 /// The Disk tab's list, laid out: which sections there are, what's in each and in what order,
 /// and where every line of it sits, so only the lines on screen have to exist. Worked out once
 /// per change to the report, the search, the sort or what's folded, never per frame.
 public struct DiskList: Sendable, Equatable {
     public enum SectionID: Hashable, Sendable {
         case tier(Tier)
-        /// Not measured or not checked with git yet, and nothing else holds it: it has no tier
-        /// of its own until then, rather than counting as kept.
+        /// Not measured or not checked with git yet, and nothing else keeps it where it is.
         case pending
-        /// Cleaned up, with a saved copy.
+        /// In the Trash, or gone from it, with a saved copy.
         case recent
+
+        /// What it is among the lists cut short.
+        public var name: String {
+            switch self {
+            case .tier(.finished): "finished"
+            case .tier(.unfinished): "unfinished"
+            case .tier(.blocked): "blocked"
+            case .pending: "pending"
+            case .recent: "recent"
+            }
+        }
+
+        /// The ones to choose from are always open. The others are there to look something up in.
+        public var folds: Bool { self == .tier(.blocked) || self == .recent }
     }
 
     public struct Section: Sendable, Equatable, Identifiable {
@@ -108,66 +97,62 @@ public struct DiskList: Sendable, Equatable {
         public let items: [IdleWorktree]
         public let copies: [SavedCopy]
         public let isOpen: Bool
+        /// The space over it that sets it apart from what's above.
+        let gap: CGFloat
 
         public var count: Int { id == .recent ? copies.count : items.count }
     }
 
-    public struct Repository: Sendable, Equatable {
-        public let section: SectionID
-        public let path: String
-        public let name: String
-        public let items: [IdleWorktree]
-    }
-
     public enum Entry: Sendable, Equatable, Identifiable {
         case section(Section)
-        case repository(Repository)
-        /// `repo` is set where no repository header above it says whose it is.
-        case row(IdleWorktree, SectionID, repo: String?)
+        /// `repo` is set when there are several to tell apart, and `dated` when the list goes by
+        /// when each was last edited.
+        case row(IdleWorktree, SectionID, repo: String?, dated: Bool)
         case copy(SavedCopy)
+        /// The rest of a section, behind "Show more".
+        case more(SectionID, Int, isOpen: Bool)
 
         public var id: String {
             switch self {
-            case let .section(section): DiskList.id(section.id)
-            case let .repository(repository): "\(DiskList.id(repository.section)):\(repository.path)"
-            case let .row(item, _, _): item.id
+            case let .section(section): "section:" + section.id.name
+            case let .row(item, _, _, _): item.id
             case let .copy(copy): "copy:" + copy.id.uuidString
+            case let .more(section, _, _): "more:" + section.name
             }
         }
+
+        /// The room above a section's name.
+        var gap: CGFloat { if case let .section(section) = self { section.gap } else { 0 } }
 
         /// Fixed, so the whole list's height is known without laying it out.
         public var height: CGFloat {
             switch self {
-            case .section: 38
-            case .repository: 30
-            case .row, .copy: 50
+            case let .section(section): section.gap + (section.id.folds ? Metrics.singleRow : Metrics.heading)
+            // One that's finished has nothing more to say.
+            case .row(_, .tier(.finished), nil, false), .row(_, .pending, nil, _), .more: Metrics.singleRow
+            case .row, .copy: Metrics.row
             }
         }
     }
+
+    /// How many of a section show before someone asks for the rest.
+    static let cap = 8
 
     public private(set) var sections: [Section] = []
     public private(set) var entries: [Entry] = []
     /// Where each entry starts, and after the last one, where the list ends.
     public private(set) var offsets: [CGFloat] = [0]
     /// Every worktree in the report by section, whatever the search says.
-    public private(set) var ready: [IdleWorktree] = []
-    public private(set) var review: [IdleWorktree] = []
-    public private(set) var keep: [IdleWorktree] = []
-    /// What all of them take.
+    public private(set) var finished: [IdleWorktree] = []
+    public private(set) var unfinished: [IdleWorktree] = []
+    public private(set) var blocked: [IdleWorktree] = []
+    /// What moving everything Corral can move would free.
     public private(set) var freeable: UInt64 = 0
     public private(set) var total = 0
 
     public init() {}
 
     public var height: CGFloat { offsets[offsets.count - 1] }
-
-    static func id(_ section: SectionID) -> String {
-        switch section {
-        case let .tier(tier): "section:\(tier.rawValue)"
-        case .pending: "section:pending"
-        case .recent: "section:recent"
-        }
-    }
 
     static func isPending(_ item: IdleWorktree) -> Bool {
         !item.canTrash && item.holds.allSatisfy(\.isSaveable)
@@ -183,95 +168,74 @@ public struct DiskList: Sendable, Equatable {
     /// order, so a new measurement doesn't slide a row away from under the pointer.
     public init(
         _ report: DiskReport?, copies: [SavedCopy] = [], now: Date, sort: DiskSort = .size, query: String = "",
-        folded: Set<SectionID> = [], keeping: DiskList? = nil
+        folded: Set<SectionID> = [], uncapped: Set<String> = [], keeping: DiskList? = nil
     ) {
         let items = report?.worktrees ?? []
         var pending: [IdleWorktree] = []
         for item in items {
             switch Self.section(of: item, now: now) {
-            case .tier(.ready): ready.append(item)
-            case .tier(.review): review.append(item)
-            case .tier(.keep): keep.append(item)
+            case .tier(.finished): finished.append(item)
+            case .tier(.unfinished): unfinished.append(item)
+            case .tier(.blocked): blocked.append(item)
             default: pending.append(item)
             }
         }
         total = items.count
-        freeable = DiskReport.freeable(items)
+        freeable = DiskReport.freeable(finished + unfinished)
 
         let words = Self.words(query)
         let rank = keeping.map { Dictionary($0.entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first }) }
-        let tiers: [(SectionID, [IdleWorktree])] = [(.tier(.ready), ready), (.tier(.review), review), (.tier(.keep), keep), (.pending, pending)]
+        let severalRepos = Set(items.map(\.worktree.repoPath)).count > 1
+        let tiers: [(SectionID, [IdleWorktree])] = [(.tier(.finished), finished), (.tier(.unfinished), unfinished), (.pending, pending), (.tier(.blocked), blocked)]
         for (id, all) in tiers {
             let found = words.isEmpty ? all : all.filter { Self.matches($0.worktree, words) }
             guard !found.isEmpty else { continue }
-            add(id, found, sort: sort, isOpen: !folded.contains(id), rank: rank)
+            var rows = Self.sorted(found, by: sort)
+            if let rank { rows = Self.keepingPlaces(rows, rank) }
+            add(id, items: rows, isOpen: !(id.folds && folded.contains(id)))
+            // A search has already cut the list short.
+            add(rows.map { Entry.row($0, id, repo: severalRepos ? $0.worktree.repoName : nil, dated: sort == .touched) }, to: id, showsAll: !words.isEmpty, uncapped)
         }
         let found = words.isEmpty ? copies : copies.filter { Self.matches($0, words) }
         if !found.isEmpty {
-            let open = !folded.contains(.recent)
-            let section = Section(id: .recent, items: [], copies: found, isOpen: open)
-            sections.append(section)
-            entries.append(.section(section))
-            if open { entries += found.map(Entry.copy) }
+            add(.recent, copies: found, isOpen: !folded.contains(.recent))
+            add(found.map(Entry.copy), to: .recent, showsAll: !words.isEmpty, uncapped)
         }
         offsets.reserveCapacity(entries.count + 1)
         for entry in entries { offsets.append(offsets[offsets.count - 1] + entry.height) }
     }
 
-    private mutating func add(_ id: SectionID, _ found: [IdleWorktree], sort: DiskSort, isOpen: Bool, rank: [String: Int]?) {
-        let repositories: [Repository]
-        if sort == .name {
-            repositories = [Repository(section: id, path: "", name: "", items: Self.sorted(found, by: sort))]
-        } else {
-            repositories = Dictionary(grouping: found) { $0.worktree.repoPath }.map { path, items in
-                (Repository(section: id, path: path, name: items[0].worktree.repoName, items: Self.sorted(items, by: sort)), DiskReport.freeable(items))
-            }
-            .sorted { a, b in
-                switch sort {
-                case .size where a.1 != b.1: return a.1 > b.1
-                case .touched:
-                    let (left, right) = (a.0.items[0].lastTouched ?? .distantFuture, b.0.items[0].lastTouched ?? .distantFuture)
-                    if left != right { return left < right }
-                default: break
-                }
-                let order = a.0.name.localizedStandardCompare(b.0.name)
-                return order == .orderedSame ? a.0.path < b.0.path : order == .orderedAscending
-            }
-            .map(\.0)
-        }
-        let placed = rank.map { Self.keepingPlaces(repositories, rank: $0) } ?? repositories
-        let section = Section(id: id, items: placed.flatMap(\.items), copies: [], isOpen: isOpen)
+    private mutating func add(_ id: SectionID, items: [IdleWorktree] = [], copies: [SavedCopy] = [], isOpen: Bool) {
+        // The folded ones are a group of their own.
+        let gap: CGFloat = sections.isEmpty ? 6 : sections.last?.id.folds == true && sections.last?.isOpen == false ? 0 : 14
+        let section = Section(id: id, items: items, copies: copies, isOpen: isOpen, gap: gap)
         sections.append(section)
         entries.append(.section(section))
-        guard isOpen else { return }
-        let grouped = sort != .name && placed.count > 1
-        let severalRepos = sort == .name && Set(found.map(\.worktree.repoPath)).count > 1
-        for repository in placed {
-            if grouped { entries.append(.repository(repository)) }
-            for item in repository.items {
-                entries.append(.row(item, id, repo: severalRepos ? item.worktree.repoName : nil))
-            }
-        }
     }
 
-    /// The same repositories and rows, with the ones already on screen back in the order they
-    /// were in, and new ones after them.
-    private static func keepingPlaces(_ repositories: [Repository], rank: [String: Int]) -> [Repository] {
-        func place<T>(_ list: [T], _ id: (T) -> String) -> [T] {
-            list.enumerated().map { (rank[id($1)] ?? .max, $0, $1) }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
-        }
-        return place(repositories.map { repository in
-            Repository(section: repository.section, path: repository.path, name: repository.name, items: place(repository.items) { $0.id })
-        }) { Entry.repository($0).id }
+    private mutating func add(_ rows: [Entry], to id: SectionID, showsAll: Bool, _ uncapped: Set<String>) {
+        guard sections.last?.isOpen == true else { return }
+        let shown = showsAll ? rows.count : PanelModel.shown(rows.count, of: Self.cap)
+        let isOpen = uncapped.contains(id.name)
+        entries += isOpen ? rows[...] : rows.prefix(shown)
+        if shown < rows.count { entries.append(.more(id, rows.count - shown, isOpen: isOpen)) }
+    }
+
+    /// The same rows, with the ones already on screen back in the order they were in, and new
+    /// ones after them.
+    private static func keepingPlaces(_ rows: [IdleWorktree], _ rank: [String: Int]) -> [IdleWorktree] {
+        rows.enumerated().map { (rank[$1.id] ?? .max, $0, $1) }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
     }
 
     static func sorted(_ items: [IdleWorktree], by sort: DiskSort) -> [IdleWorktree] {
         switch sort {
-        case .size, .repository:
-            // Ties go by name, so the order never depends on what was measured first.
+        case .size: items.sorted(by: isBigger)
+        case .repository:
             items.sorted {
-                let (left, right) = ($0.usage?.freeable ?? 0, $1.usage?.freeable ?? 0)
-                return left != right ? left > right : $0.worktree.name < $1.worktree.name
+                let order = $0.worktree.repoName.localizedStandardCompare($1.worktree.repoName)
+                if order != .orderedSame { return order == .orderedAscending }
+                // Two repositories of one name keep theirs together.
+                return $0.worktree.repoPath != $1.worktree.repoPath ? $0.worktree.repoPath < $1.worktree.repoPath : isBigger($0, $1)
             }
         case .touched:
             items.sorted {
@@ -284,6 +248,12 @@ public struct DiskList: Sendable, Equatable {
                 return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
             }
         }
+    }
+
+    /// Ties go by name, so the order never depends on what was measured first.
+    private static func isBigger(_ a: IdleWorktree, _ b: IdleWorktree) -> Bool {
+        let (left, right) = (a.usage?.freeable ?? 0, b.usage?.freeable ?? 0)
+        return left != right ? left > right : a.worktree.name < b.worktree.name
     }
 
     // MARK: Search

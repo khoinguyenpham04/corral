@@ -167,6 +167,9 @@ public struct Agent: Codable, Sendable, Hashable {
     public func idleFor(now: Date) -> TimeInterval {
         state == .working ? 0 : max(0, now.timeIntervalSince(lastActive))
     }
+
+    /// Done with its work for at least that long. One that's waiting for your answer isn't done.
+    public func isIdle(for limit: TimeInterval, now: Date) -> Bool { state == .idle && idleFor(now: now) >= limit }
 }
 
 /// One process inside a group.
@@ -321,7 +324,14 @@ public struct SystemMemory: Codable, Sendable, Hashable {
     public enum Pressure: String, Codable, Sendable, Comparable {
         case normal, warning, critical
 
-        public var label: String { rawValue.capitalized }
+        /// What to say about it, when there's something to say.
+        public var label: String? {
+            switch self {
+            case .normal: nil
+            case .warning: "Low on memory"
+            case .critical: "Almost out of memory"
+            }
+        }
 
         public static func < (lhs: Pressure, rhs: Pressure) -> Bool {
             let order: [Pressure] = [.normal, .warning, .critical]
@@ -370,8 +380,6 @@ public struct Snapshot: Codable, Sendable, Hashable {
     public var sharedMemory: UInt64 { shared.reduce(0) { $0 + $1.memory } }
     public var elsewhereMemory: UInt64 { elsewhere.reduce(0) { $0 + $1.memory } }
 
-    /// Memory Corral can explain: checkouts plus shared infrastructure.
-    public var trackedMemory: UInt64 { checkoutMemory + sharedMemory }
 
     public var breakdown: Breakdown {
         var result = checkouts.reduce(Breakdown()) { $0 + $1.breakdown }
