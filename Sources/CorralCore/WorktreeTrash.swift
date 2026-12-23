@@ -705,7 +705,13 @@ public enum WorktreeTrash {
         _ = FileCopy.makeFolders(to: folder)
         let file = open(folder + "/.trash.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         if file >= 0 { flock(file, LOCK_EX) }
-        defer { if file >= 0 { close(file) } }
+        defer {
+            if file >= 0 {
+                // Closing alone isn't enough: a program starting right now still has it open.
+                flock(file, LOCK_UN)
+                close(file)
+            }
+        }
         return try body()
     }
 
