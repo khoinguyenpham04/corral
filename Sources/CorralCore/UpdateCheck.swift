@@ -6,7 +6,7 @@ import Foundation
 /// nothing when there's no network or no git. It never prompts: no password dialogs, no
 /// browser windows.
 public enum UpdateCheck {
-    public static let project = "https://github.com/khoinguyenpham04/corral"
+    public static let project = "https://github.com/noah-pham/corral"
     public static let remote = "\(project).git"
     public static let releases = "\(project)/releases"
 

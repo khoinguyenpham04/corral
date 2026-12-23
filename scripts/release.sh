@@ -9,7 +9,7 @@
 # The release notes are this version's section of CHANGELOG.md, plus how to install.
 set -euo pipefail
 
-repo="khoinguyenpham04/corral"
+repo="noah-pham/corral"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 version="$(tr -d '[:space:]' < VERSION)"

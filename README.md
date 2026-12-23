@@ -6,7 +6,7 @@
 
 Corral lives in your menu bar. It groups everything running on your Mac by git worktree, so agents, dev servers, build watchers and forgotten servers each show up where they belong, and you can free their memory in a click. Worktrees you're done with show how much disk they hold, and you can move as many as you like to the Trash at once: Corral shows you what's in each one first, and keeps a copy of anything git doesn't have. Everything stays on your Mac.
 
-**[Download Corral for macOS](https://github.com/khoinguyenpham04/corral/releases/latest)**
+**[Download Corral for macOS](https://github.com/noah-pham/corral/releases/latest)**
 
 For macOS 14 or later, on Apple Silicon and Intel. Free and open source. This is an early preview.
 
@@ -17,10 +17,10 @@ For macOS 14 or later, on Apple Silicon and Intel. Free and open source. This is
 Paste this into Terminal. macOS won't stop Corral the first time it opens, because no browser downloaded it. It runs [scripts/install.sh](scripts/install.sh) from this repo, which checks the download against the release's SHA-256 fingerprint before installing anything.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/khoinguyenpham04/corral/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/noah-pham/corral/main/scripts/install.sh | bash
 ```
 
-Or download the `.dmg` from the [latest release](https://github.com/khoinguyenpham04/corral/releases/latest), drag **Corral** onto **Applications** and open it. Corral isn't notarized by Apple, so macOS stops it once: click **Done**, then **System Settings → Privacy & Security → Open Anyway**.
+Or download the `.dmg` from the [latest release](https://github.com/noah-pham/corral/releases/latest), drag **Corral** onto **Applications** and open it. Corral isn't notarized by Apple, so macOS stops it once: click **Done**, then **System Settings → Privacy & Security → Open Anyway**.
 
 After that, Corral updates itself. When a new version is out, click **Install** in the panel.
 
@@ -80,7 +80,7 @@ Corral is an early preview, built to be safe to leave running.
 - **Easy to remove.** **Settings → Uninstall Corral** moves it to the Trash and removes its settings, data, `corral` command and login item. Its copies of deleted worktrees stay, and it says where. Worktrees still in the Trash keep their git entries, locked, with a note saying how to bring them back.
 - **Nothing hidden.** All the code is here, and [docs/DEVELOPING.md](docs/DEVELOPING.md) shows how to build Corral yourself.
 
-Found a problem or have an idea? **⋯ → Send Feedback…** opens a [GitHub issue](https://github.com/khoinguyenpham04/corral/issues) with your versions filled in.
+Found a problem or have an idea? **⋯ → Send Feedback…** opens a [GitHub issue](https://github.com/noah-pham/corral/issues) with your versions filled in.
 
 ## Building and contributing
 

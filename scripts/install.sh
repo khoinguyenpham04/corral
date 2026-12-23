@@ -9,12 +9,12 @@
 #
 # For a first install, paste this into Terminal:
 #
-#   curl -fsSL https://raw.githubusercontent.com/khoinguyenpham04/corral/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/noah-pham/corral/main/scripts/install.sh | bash
 #
 # Corral runs it for updates, too (`corral update`, or Install in the panel).
 set -euo pipefail
 
-project="https://github.com/khoinguyenpham04/corral"
+project="https://github.com/noah-pham/corral"
 target="/Applications"
 [ -w "$target" ] || target="$HOME/Applications"
 step() { printf '\033[38;2;255;82;20m✦\033[0m %s\n' "$1"; }
