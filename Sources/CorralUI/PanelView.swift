@@ -259,8 +259,7 @@ struct HeaderView: View {
 
     private var about: String {
         if model.tab == .memory {
-            let system = model.snapshot.system
-            return "Of \(Format.capacity(system.physical))" + (system.swapUsed > 1 << 28 ? "\nmacOS has moved \(Format.bytes(system.swapUsed)) of memory to disk" : "")
+            return model.snapshot.system.summary.map { "On this Mac: " + $0 } ?? ""
         }
         if isDiskEmpty { return "" }
         return "The space you’d get back. Files they share with other folders, like pnpm’s store, don’t count."

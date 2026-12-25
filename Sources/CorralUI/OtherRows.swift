@@ -23,7 +23,8 @@ struct OtherRows: View {
                 }
             }
             if !snapshot.elsewhere.isEmpty {
-                OpenRow(id: "elsewhere", title: "Other apps", bytes: snapshot.elsewhereMemory, model: model) {
+                OpenRow(id: "elsewhere", title: "Other apps", model: model) {
+                    if let summary = snapshot.system.summary { MacMemory(summary: summary) }
                     Capped(id: "elsewhere", items: Array(snapshot.elsewhere.prefix(20)), model: model) { app in
                         ItemRow(title: app.name) {
                             AppIcon(app)
@@ -47,6 +48,24 @@ struct OtherRows: View {
                 }
             }
         }
+    }
+}
+
+/// How full the Mac's memory is, over the apps that fill it.
+private struct MacMemory: View {
+    @Environment(\.palette) private var palette
+    let summary: String
+
+    var body: some View {
+        Row(height: Metrics.item) { _ in
+            Text(summary)
+                .font(Typeface.detail.monospacedDigit())
+                .foregroundStyle(palette.text2)
+                .lineLimit(1)
+                .padding(.leading, Metrics.textInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .help("An app’s number includes memory that macOS compressed or moved to disk, as in Activity Monitor. Together they can come to more than your Mac has.")
     }
 }
 

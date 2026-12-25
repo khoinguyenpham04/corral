@@ -352,6 +352,14 @@ public struct SystemMemory: Codable, Sendable, Hashable {
         self.swapTotal = swapTotal
         self.pressure = pressure
     }
+
+    /// "15.1 GB of 16 GB used, 6.0 GB moved to disk": what's in the Mac's memory, and what macOS
+    /// put on disk to make room, once that's enough to matter. Nil when the Mac won't say.
+    public var summary: String? {
+        guard used > 0, physical > 0 else { return nil }
+        let moved = swapUsed > 1 << 28 ? ", \(Format.bytes(swapUsed)) moved to disk" : ""
+        return "\(Format.bytes(used)) of \(Format.capacity(physical)) used" + moved
+    }
 }
 
 public struct Snapshot: Codable, Sendable, Hashable {
@@ -359,7 +367,8 @@ public struct Snapshot: Codable, Sendable, Hashable {
     public var checkouts: [Checkout]
     /// Infrastructure no single checkout owns: container VMs, databases, local gateways.
     public var shared: [ProcessGroup]
-    /// Everything else you run, by app.
+    /// Everything else you run, by app. There's no total: an app's memory includes what macOS
+    /// compressed or moved to disk, so together they can come to more than the Mac has.
     public var elsewhere: [AppUsage]
     public var system: SystemMemory
 
@@ -378,7 +387,6 @@ public struct Snapshot: Codable, Sendable, Hashable {
 
     public var checkoutMemory: UInt64 { checkouts.reduce(0) { $0 + $1.memory } }
     public var sharedMemory: UInt64 { shared.reduce(0) { $0 + $1.memory } }
-    public var elsewhereMemory: UInt64 { elsewhere.reduce(0) { $0 + $1.memory } }
 
 
     public var breakdown: Breakdown {

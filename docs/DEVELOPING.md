@@ -57,7 +57,7 @@ The panel is 384 points wide, and everything in it starts and ends on a few line
 
 ## How it works
 
-Corral reads the process table with `sysctl` and `libproc`, the same calls Activity Monitor uses, and its **Memory** column matches Activity Monitor's (physical footprint). It needs no special permissions.
+Corral reads the process table with `sysctl` and `libproc`, the same calls Activity Monitor uses, and its **Memory** column matches Activity Monitor's (physical footprint). It needs no special permissions. A footprint includes memory that macOS compressed or moved to disk, so footprints can add up to more than the Mac has. That's why Other apps has no total and says how full the Mac's memory is instead.
 
 - **Grouping.** Each process tree under a shell, an app or launchd becomes one group, such as an agent session or `astro dev :4461`. Dev servers an agent starts get their own group.
 - **Checkouts.** Groups belong to the git worktree of their working directory. Corral reads `.git` files directly and runs no `git` commands for this. It recognises worktrees made by Claude, Codex, T3 Code, Conductor and Cursor.

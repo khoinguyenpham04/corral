@@ -40,6 +40,14 @@ struct SnapshotTests {
         return SnapshotBuilder(records: records, system: system, now: now, ownUID: me, context: context).build()
     }
 
+    @Test func summaryIsWhatTheMacUsesNotWhatAppsAddUpTo() {
+        let gb: UInt64 = 1 << 30
+        let system = { (used: UInt64, swap: UInt64) in SystemMemory(physical: 16 * gb, used: used, swapUsed: swap, swapTotal: 8 * gb, pressure: .warning) }
+        #expect(system(15 * gb, 6 * gb).summary == "15.0 GB of 16 GB used, 6.0 GB moved to disk")
+        #expect(system(9 * gb, 100 * mb).summary == "9.0 GB of 16 GB used")
+        #expect(system(0, 6 * gb).summary == nil)
+    }
+
     @Test func claudeDesktopSessionsAndPreviewServers() throws {
         let sandbox = try Sandbox()
         let repo = try sandbox.repo("meadow", worktrees: [("meadow/.claude/worktrees/table-color-ui-design-99dc44", "noah/table-color-ui-design-99dc44")])

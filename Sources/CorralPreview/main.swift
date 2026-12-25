@@ -257,6 +257,19 @@ MainActor.assumeIsolated {
         model.activity = PreviewData.activity(now: now)
         model.expanded = ["activity", "elsewhere"]
     }
+    // A 16 GB Mac whose apps add up to more than it has.
+    render("panel-low-memory", scheme: .dark) { model in
+        let gb = 1024.0 * 1024 * 1024
+        let app = { (name: String, id: String?, size: Double) in AppUsage(name: name, bundleID: id, memory: UInt64(size * gb), processCount: 4) }
+        model.snapshot.checkouts = Array(model.snapshot.checkouts.prefix(1))
+        model.snapshot.shared = []
+        model.snapshot.elsewhere = [
+            app("Google Chrome", "com.google.Chrome", 8.4), app("Claude", "com.anthropic.claudefordesktop", 3.5), app("Safari", "com.apple.Safari", 1.6),
+            app("macOS", nil, 1.3), app("Mail", "com.apple.mail", 1.0), app("Finder", "com.apple.finder", 0.4),
+        ]
+        model.snapshot.system = SystemMemory(physical: UInt64(16 * gb), used: UInt64(14.8 * gb), swapUsed: UInt64(6 * gb), swapTotal: UInt64(8 * gb), pressure: .warning)
+        model.expanded = ["elsewhere"]
+    }
     render("panel-light", scheme: .light) { model in
         model.expanded = [model.snapshot.checkouts.first { $0.name == "checkout-flow" }!.id, storefront(model)]
         model.uncapped = ["worktrees"]
