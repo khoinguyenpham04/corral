@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Other apps no longer shows a total that can be larger than your Mac's memory.** Each app's number includes what macOS compressed or moved to disk, so 16 GB Macs could see 20 GB. Open it to see how much memory your Mac is really using and how much it has moved to disk. `corral` shows the same.
+
 ## 0.5.2
 
 - **Corral has moved to [github.com/noah-pham/corral](https://github.com/noah-pham/corral).** Updates, feedback and the Terminal install now go there directly. Older copies find this version through the old address, so update soon.

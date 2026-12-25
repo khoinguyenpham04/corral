@@ -70,7 +70,7 @@ struct Output {
         }
 
         line("")
-        line(bold(fit("Other apps", nameWidth)) + fit("", 30) + right(Format.bytes(snapshot.elsewhereMemory), 9))
+        line(bold("Other apps") + (system.summary.map { dim("  " + $0) } ?? ""))
         for app in snapshot.elsewhere.prefix(6) {
             line("  " + fit(app.name, nameWidth - 2) + fit("", 30) + right(Format.bytes(app.memory), 9))
         }
